@@ -140,6 +140,49 @@ class TestUpdater(unittest.TestCase):
             finally:
                 httpd.shutdown()
 
+    def test_web_redirect_check_bypasses_api_403(self) -> None:
+        from updater import check_for_update
+
+        sha_hex = "ab" * 32
+
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/releases/latest":
+                    self.send_response(302)
+                    self.send_header("Location", "/releases/tag/v1.9.0")
+                    self.end_headers()
+                elif self.path == "/releases/tag/v1.9.0":
+                    body = f"<html><body>SHA-256: <code>{sha_hex}</code></body></html>".encode("utf-8")
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(403)
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _RedirectHandler) as httpd:
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                res = check_for_update(
+                    current_version="1.1.0",
+                    api_url=f"http://127.0.0.1:{port}/api_403",
+                    releases_page_url=f"http://127.0.0.1:{port}/releases/latest",
+                    timeout=5.0,
+                )
+                self.assertTrue(res.ok)
+                self.assertTrue(res.has_update)
+                self.assertIsNotNone(res.release)
+                self.assertEqual(res.release.version, "1.9.0")
+                self.assertEqual(res.release.expected_sha256, sha_hex)
+                self.assertTrue(res.release.download_url.endswith("StandUpReminder_Setup_v1.9.0.exe"))
+            finally:
+                httpd.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

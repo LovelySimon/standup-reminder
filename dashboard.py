@@ -883,9 +883,12 @@ class DashboardWindow:
         self._show_toast("已自动保存 ✓", PALETTE["jade_text"], 1800)
 
     def _show_toast(self, text: str, color: str, duration_ms: int = 2500) -> None:
-        self._toast_text = text
+        # 防止较长提示文字与左侧「计时规则 / 检测与偏好」标签页按钮重叠
+        max_chars = max(12, int((self._w * 0.56 - 260) / 12))
+        clipped = text if len(text) <= max_chars else (text[: max_chars - 1] + "…")
+        self._toast_text = clipped
         self._toast_color = color
-        self.canvas.itemconfigure(self._id_toast, text=text, fill=color)
+        self.canvas.itemconfigure(self._id_toast, text=clipped, fill=color)
         if self._toast_job:
             try:
                 self.root.after_cancel(self._toast_job)

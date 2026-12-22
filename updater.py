@@ -14,11 +14,13 @@ from pathlib import Path
 from typing import Callable
 
 from logger import get_logger
-from version import APP_VERSION, RELEASES_API_URL, RELEASES_PAGE_URL
+from version import APP_VERSION, GITHUB_REPO, RELEASES_API_URL, RELEASES_PAGE_URL
 
 log = get_logger("updater")
 
-_SHA256_RE = re.compile(r"sha-?256[^0-9a-fA-F]{0,12}([0-9a-fA-F]{64})", re.IGNORECASE)
+_SHA256_RE = re.compile(r"sha-?256.{0,60}?([0-9a-fA-F]{64})", re.IGNORECASE | re.DOTALL)
+_TAG_URL_RE = re.compile(r"/releases/tag/([^/?#]+)")
+_EXE_HREF_RE = re.compile(r'(/[^"\'\s<>]+/releases/download/[^"\'\s<>]+\.exe)', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -109,12 +111,72 @@ def parse_release_payload(data: dict) -> ReleaseInfo:
     )
 
 
-def check_for_update(
-    current_version: str = APP_VERSION,
-    api_url: str = RELEASES_API_URL,
-    timeout: float = 8.0,
-) -> UpdateCheckResult:
-    """请求 GitHub Releases 最新版本信息并判断是否需要升级。"""
+def _check_via_web_redirect(
+    current_version: str,
+    releases_page_url: str,
+    timeout: float,
+) -> ReleaseInfo:
+    """优先走 github.com/releases/latest 网页跳转，完全绕开 api.github.com 60次/小时 403 限流。"""
+    headers = {"User-Agent": f"StandUpReminder/{current_version}"}
+    req = urllib.request.Request(releases_page_url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        final_url = resp.geturl()
+        page_html = resp.read().decode("utf-8", errors="ignore")
+
+    m_tag = _TAG_URL_RE.search(final_url)
+    if not m_tag:
+        raise ValueError(f"无法从跳转地址解析版本号: {final_url}")
+
+    tag = m_tag.group(1).strip()
+    version = tag.lstrip("vV") or "0.0.0"
+
+    m_sha = _SHA256_RE.search(page_html)
+    expected_sha256 = m_sha.group(1).lower() if m_sha else ""
+
+    # 从 expanded_assets 获取真实 .exe 附件路径（同样无 API 限流）
+    download_url = ""
+    asset_name = ""
+    expanded_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}"
+    try:
+        req_assets = urllib.request.Request(expanded_url, headers=headers)
+        with urllib.request.urlopen(req_assets, timeout=timeout) as resp_assets:
+            assets_html = resp_assets.read().decode("utf-8", errors="ignore")
+        links = _EXE_HREF_RE.findall(assets_html)
+        chosen_href = ""
+        for href in links:
+            if "setup" in href.lower():
+                chosen_href = href
+                break
+        if not chosen_href and links:
+            chosen_href = links[0]
+        if chosen_href:
+            download_url = f"https://github.com{chosen_href}"
+            asset_name = Path(chosen_href).name
+    except Exception as exc:
+        log.warning("解析 expanded_assets 失败，回退默认安装包命名: %s", exc)
+
+    if not download_url:
+        asset_name = f"StandUpReminder_Setup_v{version}.exe"
+        download_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}"
+
+    return ReleaseInfo(
+        version=version,
+        tag_name=tag,
+        title=f"久坐提醒助手 {tag}",
+        notes="",
+        html_url=final_url,
+        asset_name=asset_name,
+        download_url=download_url,
+        asset_size=0,
+        expected_sha256=expected_sha256,
+    )
+
+
+def _check_via_api(
+    current_version: str,
+    api_url: str,
+    timeout: float,
+) -> ReleaseInfo:
     req = urllib.request.Request(
         api_url,
         headers={
@@ -122,13 +184,46 @@ def check_for_update(
             "User-Agent": f"StandUpReminder/{current_version}",
         },
     )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    return parse_release_payload(payload)
+
+
+def check_for_update(
+    current_version: str = APP_VERSION,
+    api_url: str = RELEASES_API_URL,
+    releases_page_url: str = RELEASES_PAGE_URL,
+    timeout: float = 10.0,
+) -> UpdateCheckResult:
+    """优先使用无 403 限流的网页跳转检查更新，失败时自动回退 GitHub REST API。"""
+    last_err = ""
+
+    # 通道 1：github.com/releases/latest 跳转（不受共享 IP 60次/小时 API 403 限流影响）
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        release = parse_release_payload(payload)
+        release = _check_via_web_redirect(current_version, releases_page_url, timeout)
         has_upd = is_newer_version(release.version, current_version)
         log.info(
-            "检查更新完成: current=%s, latest=%s, has_update=%s",
+            "检查更新完成(web): current=%s, latest=%s, has_update=%s",
+            current_version,
+            release.version,
+            has_upd,
+        )
+        return UpdateCheckResult(
+            ok=True,
+            has_update=has_upd,
+            current_version=current_version,
+            release=release,
+        )
+    except Exception as exc:
+        last_err = f"网页检查失败 ({type(exc).__name__})"
+        log.warning("网页跳转检查更新失败，尝试回退 API: %s", exc)
+
+    # 通道 2：GitHub REST API 兜底
+    try:
+        release = _check_via_api(current_version, api_url, timeout)
+        has_upd = is_newer_version(release.version, current_version)
+        log.info(
+            "检查更新完成(api): current=%s, latest=%s, has_update=%s",
             current_version,
             release.version,
             has_upd,
@@ -140,12 +235,15 @@ def check_for_update(
             release=release,
         )
     except urllib.error.HTTPError as exc:
-        msg = f"GitHub 接口返回 HTTP {exc.code}"
-        log.warning("检查更新失败: %s", msg)
+        if exc.code in (403, 429):
+            msg = "GitHub 访问受限，请稍后再试"
+        else:
+            msg = f"HTTP {exc.code}"
+        log.warning("检查更新 API 失败: HTTP %s (%s)", exc.code, last_err)
         return UpdateCheckResult(ok=False, has_update=False, current_version=current_version, error=msg)
     except Exception as exc:
-        msg = f"网络连接失败 ({type(exc).__name__})"
-        log.warning("检查更新失败: %s - %s", msg, exc)
+        msg = "无法连接 GitHub，请检查网络"
+        log.warning("检查更新 API 失败: %s (%s)", exc, last_err)
         return UpdateCheckResult(ok=False, has_update=False, current_version=current_version, error=msg)
 
 
