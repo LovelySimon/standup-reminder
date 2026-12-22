@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 
 from config import (
@@ -22,6 +23,8 @@ from logger import LogManager, get_logger
 from overlay import FullScreenOverlayManager
 from tracker import ActivityKind, SitTracker, TrackerEvent, TrackerMode, format_mmss
 from tray import SystemTrayIcon
+from updater import ReleaseInfo, check_for_update, download_installer, launch_installer
+from version import APP_VERSION, RELEASES_PAGE_URL
 from win_monitor import (
     MonitorSnapshot,
     SystemActivityMonitor,
@@ -81,6 +84,9 @@ class StandUpApp:
             on_toggle_pause=self._toggle_pause,
             on_reset=self._reset_sitting,
             on_open_logs=self._open_log_dir,
+            on_check_update=lambda: self._check_update_async(manual=True),
+            on_install_update=self._start_update_download,
+            on_open_release_page=self._open_release_page,
             on_minimize_to_tray=self._minimize_to_tray,
             on_quit=self.quit,
             icon_path=icon_path,
@@ -106,6 +112,7 @@ class StandUpApp:
             on_reset=lambda: self._post_ui(self._reset_sitting),
             on_toggle_autostart=lambda: self._post_ui(self._toggle_autostart_from_tray),
             on_open_logs=lambda: self._post_ui(self._open_log_dir),
+            on_check_update=lambda: self._post_ui(self._check_update_from_tray),
             on_exit=lambda: self._post_ui(self.quit),
             get_is_paused=lambda: self.tracker.mode == TrackerMode.PAUSED,
             get_is_autostart=is_autostart_enabled,
@@ -121,6 +128,9 @@ class StandUpApp:
         self._tray_hint_shown: bool = False
         self._last_tray_tip: str = ""
         self._last_tray_tip_time: float = 0.0
+        self._available_release: ReleaseInfo | None = None
+        self._checking_update: bool = False
+        self._downloading_update: bool = False
         self._sampler_thread = threading.Thread(
             target=self._sampler_loop, name="ActivitySampler", daemon=True
         )
@@ -152,6 +162,98 @@ class StandUpApp:
     def _open_dashboard(self) -> None:
         self.dashboard.show()
         self._refresh_ui(force_dashboard=True)
+
+    def _check_update_from_tray(self) -> None:
+        self._open_dashboard()
+        self._check_update_async(manual=True)
+
+    def _check_update_async(self, manual: bool = False) -> None:
+        if self._checking_update or self._downloading_update:
+            return
+        self._checking_update = True
+        if manual:
+            self.dashboard.show_update_toast("正在检查最新版本...")
+
+        def _worker() -> None:
+            try:
+                res = check_for_update(current_version=APP_VERSION)
+                self._post_ui(lambda: self._on_update_checked(res, manual))
+            finally:
+                self._checking_update = False
+
+        threading.Thread(target=_worker, name="UpdateChecker", daemon=True).start()
+
+    def _on_update_checked(self, res, manual: bool) -> None:
+        if not res.ok:
+            if manual:
+                self.dashboard.show_update_toast(f"检查更新失败：{res.error}", is_error=True)
+            return
+
+        if res.has_update and res.release:
+            self._available_release = res.release
+            self.dashboard.show_update_banner(res.release)
+            if manual:
+                self.dashboard.show_update_toast(f"发现新版本 {res.release.tag_name}")
+            elif not self.dashboard.is_visible:
+                self.tray.show_balloon(
+                    f"{APP_TITLE} 发现新版本",
+                    f"检测到最新版本 {res.release.tag_name}，点击托盘图标可一键下载升级。",
+                )
+        elif manual:
+            self.dashboard.hide_update_banner()
+            self.dashboard.show_update_toast(f"当前已是最新版本 v{APP_VERSION} ✓")
+
+    def _open_release_page(self) -> None:
+        url = self._available_release.html_url if self._available_release else RELEASES_PAGE_URL
+        try:
+            webbrowser.open(url)
+        except Exception:
+            log.exception("打开版本发布页失败: %s", url)
+
+    def _start_update_download(self) -> None:
+        rel = self._available_release
+        if not rel or self._downloading_update:
+            return
+        if not rel.download_url:
+            self._open_release_page()
+            return
+
+        self._downloading_update = True
+        self.dashboard.set_update_download_progress(0, rel.asset_size)
+
+        def _worker() -> None:
+            last_ui = 0.0
+
+            def _progress(dl: int, tot: int) -> None:
+                nonlocal last_ui
+                now = time.monotonic()
+                if now - last_ui >= 0.15 or (tot > 0 and dl >= tot):
+                    last_ui = now
+                    self._post_ui(lambda d=dl, t=tot: self.dashboard.set_update_download_progress(d, t))
+
+            try:
+                installer_path = download_installer(rel, on_progress=_progress)
+                self._post_ui(lambda: self._finish_update_and_launch(installer_path))
+            except Exception as exc:
+                log.exception("下载更新安装包失败")
+                self._downloading_update = False
+                self._post_ui(
+                    lambda m=str(exc): self.dashboard.set_update_banner_message(
+                        f"下载失败：{m}（可重试或点右侧发布页手动下载）", "重试下载"
+                    )
+                )
+
+        threading.Thread(target=_worker, name="UpdateDownloader", daemon=True).start()
+
+    def _finish_update_and_launch(self, installer_path: Path) -> None:
+        self._downloading_update = False
+        self.dashboard.set_update_banner_message("下载并校验完成，正在启动安装向导...", "启动中")
+        try:
+            launch_installer(installer_path)
+            self.root.after(400, self.quit)
+        except Exception as exc:
+            log.exception("启动安装程序失败: %s", installer_path)
+            self.dashboard.set_update_banner_message(f"启动安装程序失败：{exc}", "重试下载")
 
     def _open_log_dir(self) -> None:
         try:
@@ -374,7 +476,8 @@ class StandUpApp:
     def run(self, test_alert_immediately: bool = False) -> None:
         monitors = get_monitors()
         log.info(
-            "久坐提醒助手已启动 | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | 日志目录=%s (上限 %dMB / %d天)",
+            "久坐提醒助手 v%s 已启动 | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | 日志目录=%s (上限 %dMB / %d天)",
+            APP_VERSION,
             len(monitors),
             self.config.sit_limit_minutes,
             self.config.stand_countdown_minutes,
@@ -388,6 +491,8 @@ class StandUpApp:
         self._refresh_ui()
         if test_alert_immediately:
             self.root.after(300, self._trigger_alert_now)
+        if self.config.auto_check_updates:
+            self.root.after(8000, lambda: self._check_update_async(manual=False))
         self.root.after(1000, self._tick)
         self.root.mainloop()
 

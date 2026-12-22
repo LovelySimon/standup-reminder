@@ -22,6 +22,8 @@ from ui_kit import (
     render_chronograph_dial,
     trim_process_memory,
 )
+from updater import ReleaseInfo
+from version import APP_VERSION
 
 
 class DashboardWindow:
@@ -37,6 +39,9 @@ class DashboardWindow:
         on_toggle_pause: Callable[[], None],
         on_reset: Callable[[], None],
         on_open_logs: Callable[[], None],
+        on_check_update: Callable[[], None],
+        on_install_update: Callable[[], None],
+        on_open_release_page: Callable[[], None],
         on_minimize_to_tray: Callable[[], None],
         on_quit: Callable[[], None],
         icon_path: Path | None = None,
@@ -49,10 +54,13 @@ class DashboardWindow:
         self.on_toggle_pause = on_toggle_pause
         self.on_reset = on_reset
         self.on_open_logs = on_open_logs
+        self.on_check_update = on_check_update
+        self.on_install_update = on_install_update
+        self.on_open_release_page = on_open_release_page
         self.on_minimize_to_tray = on_minimize_to_tray
         self.on_quit = on_quit
 
-        self.root.title(APP_TITLE)
+        self.root.title(f"{APP_TITLE} v{APP_VERSION}")
         self.root.configure(bg=PALETTE["bg_app"])
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.on_minimize_to_tray)
@@ -63,7 +71,7 @@ class DashboardWindow:
             except Exception:
                 pass
 
-        win_w, win_h = 900, 628
+        win_w, win_h = 920, 650
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         x = max(0, (sw - win_w) // 2)
@@ -74,6 +82,7 @@ class DashboardWindow:
         self._dial_img = None
         self._dial_cache_key: tuple[int, str] | None = None
         self._saved_toast_job: str | None = None
+        self._update_toast_job: str | None = None
 
         self._build_ui()
         apply_dark_titlebar(self.root)
@@ -102,7 +111,7 @@ class DashboardWindow:
         ).pack(anchor="w")
         tk.Label(
             title_col,
-            text="RHYTHM MONITOR · 久坐与站立节律守护",
+            text=f"RHYTHM MONITOR · v{APP_VERSION}",
             font=(FONT_DISPLAY, 8, "normal"),
             fg=PALETTE["text_muted"],
             bg=bg_app,
@@ -130,6 +139,22 @@ class DashboardWindow:
         # 右上角工具胶囊按钮
         tools = tk.Frame(header, bg=bg_app)
         tools.pack(side="right")
+
+        self.btn_check_update = PillButton(
+            tools,
+            text="检查更新",
+            command=self.on_check_update,
+            width=76,
+            height=32,
+            radius=10,
+            bg=PALETTE["bg_surface"],
+            hover_bg=PALETTE["bg_elevated"],
+            fg=PALETTE["text_secondary"],
+            border=PALETTE["border"],
+            parent_bg=bg_app,
+            font_size=9,
+        )
+        self.btn_check_update.pack(side="left", padx=(0, 8))
 
         PillButton(
             tools,
@@ -177,8 +202,81 @@ class DashboardWindow:
             bold=True,
         ).pack(side="left")
 
+        # ---------------- 可折叠新版本更新提示横幅（默认隐藏） ----------------
+        self.update_banner_wrap = tk.Frame(self.root, bg=bg_app, padx=26)
+        self.update_banner = tk.Frame(
+            self.update_banner_wrap,
+            bg=PALETTE["jade_soft"],
+            highlightbackground=PALETTE["jade"],
+            highlightthickness=1,
+            padx=14,
+            pady=8,
+        )
+        self.update_banner.pack(fill="x", pady=(0, 10))
+
+        self.lbl_update_msg = tk.Label(
+            self.update_banner,
+            text="",
+            font=(FONT_ZH, 9, "bold"),
+            fg=PALETTE["jade_text"],
+            bg=PALETTE["jade_soft"],
+        )
+        self.lbl_update_msg.pack(side="left")
+
+        upd_actions = tk.Frame(self.update_banner, bg=PALETTE["jade_soft"])
+        upd_actions.pack(side="right")
+
+        self.btn_install_update = PillButton(
+            upd_actions,
+            text="一键下载安装",
+            command=self.on_install_update,
+            width=102,
+            height=28,
+            radius=8,
+            bg=PALETTE["jade"],
+            hover_bg="#059669",
+            fg="#031F17",
+            border="#6EE7B7",
+            parent_bg=PALETTE["jade_soft"],
+            font_size=9,
+            bold=True,
+        )
+        self.btn_install_update.pack(side="left", padx=(0, 6))
+
+        PillButton(
+            upd_actions,
+            text="发布页",
+            command=self.on_open_release_page,
+            width=62,
+            height=28,
+            radius=8,
+            bg="#12392F",
+            hover_bg="#184C3F",
+            fg=PALETTE["jade_text"],
+            border="#1E6B58",
+            parent_bg=PALETTE["jade_soft"],
+            font_size=8,
+        ).pack(side="left", padx=(0, 6))
+
+        PillButton(
+            upd_actions,
+            text="×",
+            command=self.hide_update_banner,
+            width=28,
+            height=28,
+            radius=8,
+            bg="#12392F",
+            hover_bg="#184C3F",
+            fg=PALETTE["jade_text"],
+            border="#1E6B58",
+            parent_bg=PALETTE["jade_soft"],
+            font_size=10,
+            bold=True,
+        ).pack(side="left")
+
         # ---------------- 主体双栏布局 ----------------
-        body = tk.Frame(self.root, bg=bg_app, padx=26, pady=2)
+        self.body_frame = tk.Frame(self.root, bg=bg_app, padx=26, pady=2)
+        body = self.body_frame
         body.pack(fill="both", expand=True)
 
         # 左栏：精密表盘主卡
@@ -485,6 +583,9 @@ class DashboardWindow:
         self.sw_pause_cheat = self._add_toggle_row(
             self.tab_prefs, "防偷懒暂停倒计时", "站立倒计时期间提前回座动键鼠则暂停", self.config.pause_countdown_on_activity
         )
+        self.sw_auto_update = self._add_toggle_row(
+            self.tab_prefs, "启动自动检查更新", "每次启动后静默检查 GitHub 最新版本", self.config.auto_check_updates
+        )
         self.sw_autostart = self._add_toggle_row(
             self.tab_prefs, "Windows 开机自启动", "随系统启动并静默驻留右下角托盘", is_autostart_enabled(), show_divider=False
         )
@@ -564,7 +665,7 @@ class DashboardWindow:
         show_divider: bool = True,
     ) -> ToggleSwitch:
         bg = PALETTE["bg_surface"]
-        row = tk.Frame(parent, bg=bg, pady=6)
+        row = tk.Frame(parent, bg=bg, pady=4)
         row.pack(fill="x")
 
         txt = tk.Frame(row, bg=bg)
@@ -614,6 +715,7 @@ class DashboardWindow:
             play_sound=self.sw_sound.get(),
             multi_monitor_overlay=self.sw_multi_mon.get(),
             pause_countdown_on_activity=self.sw_pause_cheat.get(),
+            auto_check_updates=self.sw_auto_update.get(),
             max_log_total_mb=self.config.max_log_total_mb,
             max_log_days=self.config.max_log_days,
             ignored_music_processes=list(self.config.ignored_music_processes),
@@ -636,6 +738,49 @@ class DashboardWindow:
     def update_log_usage(self, used_bytes: int, max_mb: int, max_days: int) -> None:
         self.lbl_log_info.configure(
             text=f"运行日志占用 {format_bytes(used_bytes)} / {max_mb} MB · 保留 {max_days} 天（自动定时清理）"
+        )
+
+    def show_update_banner(self, release: ReleaseInfo) -> None:
+        size_hint = f" ({format_bytes(release.asset_size)})" if release.asset_size > 0 else ""
+        self.lbl_update_msg.configure(
+            text=f"✦ 发现新版本 {release.tag_name}{size_hint}（当前 v{APP_VERSION}），可一键下载覆盖升级"
+        )
+        self.btn_install_update.set_text("一键下载安装")
+        if not self.update_banner_wrap.winfo_ismapped():
+            self.update_banner_wrap.pack(fill="x", before=self.body_frame)
+
+    def set_update_download_progress(self, downloaded: int, total: int) -> None:
+        if total > 0:
+            pct = min(100, int(downloaded * 100 / total))
+            self.lbl_update_msg.configure(
+                text=f"✦ 正在下载更新安装包 ... {pct}% ({format_bytes(downloaded)} / {format_bytes(total)})"
+            )
+        else:
+            self.lbl_update_msg.configure(
+                text=f"✦ 正在下载更新安装包 ... {format_bytes(downloaded)}"
+            )
+        self.btn_install_update.set_text("下载中...")
+
+    def set_update_banner_message(self, msg: str, btn_text: str = "一键下载安装") -> None:
+        self.lbl_update_msg.configure(text=msg)
+        self.btn_install_update.set_text(btn_text)
+
+    def hide_update_banner(self) -> None:
+        if self.update_banner_wrap.winfo_ismapped():
+            self.update_banner_wrap.pack_forget()
+
+    def show_update_toast(self, text: str, is_error: bool = False) -> None:
+        self.lbl_saved.configure(
+            text=text,
+            fg=PALETTE["rose_text"] if is_error else PALETTE["sky_text"],
+        )
+        if self._update_toast_job:
+            try:
+                self.root.after_cancel(self._update_toast_job)
+            except Exception:
+                pass
+        self._update_toast_job = self.root.after(
+            3500, lambda: self.lbl_saved.configure(text="", fg=PALETTE["jade_text"])
         )
 
     def show(self) -> None:

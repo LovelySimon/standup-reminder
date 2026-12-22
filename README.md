@@ -23,8 +23,9 @@
    - 点击 **「我站起来了」**（或按 `Enter` / `空格`）立即进入超大字号精密表盘倒计时，站在几米外也一眼看清。
    - 一键切换 **1 分钟 / 2 分钟 / 3 分钟 / 5 分钟** 或 **+1 分钟**，支持「稍后 5 分钟提醒」与可选「提前回座动键鼠自动暂停倒计时」。
 
-4. **现代深色桌面体验 + 自动清理运行日志**
+4. **现代深色桌面体验 + 内置一键检查更新 + 自动清理日志**
    - Windows 10/11 原生深色标题栏 + 3x 超采样抗锯齿天文台表盘 + 药丸滑动开关与步进器，所有规则修改即时自动保存。
+   - 内置 GitHub Releases **自动检查更新与一键下载覆盖升级**（带 SHA-256 完整性校验），无需手动去网页找安装包。
    - 完整记录运行轨迹与异常堆栈（`%LOCALAPPDATA%\StandUpReminder\logs\standup.log`），单文件 1 MB 自动轮转、总空间默认上限 **5 MB** / 保留 **7 天**，定时自动清理，绝不堆积垃圾。
 
 ---
@@ -66,13 +67,13 @@ python -m unittest discover -s tests -v
 ```
 
 ### 一键重新构建 Windows 安装包
-需要安装 `PyInstaller` 和 `Inno Setup 6`：
+版本号统一在 [version.py](version.py) 中维护，只需修改 `APP_VERSION` 后运行构建脚本，应用内显示、安装向导与输出文件名会自动同步：
 ```powershell
 pip install pyinstaller
 winget install --id JRSoftware.InnoSetup -e
 powershell -ExecutionPolicy Bypass -File build_installer.ps1
 ```
-打包完成后安装包会生成在 `release/StandUpReminder_Setup_v1.0.0.exe`。
+打包完成后安装包会生成在 `release/StandUpReminder_Setup_v<版本号>.exe`。
 
 ---
 
@@ -81,6 +82,8 @@ powershell -ExecutionPolicy Bypass -File build_installer.ps1
 ```text
 standup-reminder/
 ├── main.py                # 应用入口、单实例保护、后台采样与调度
+├── version.py             # 单一数据源版本号与 GitHub 发布元数据
+├── updater.py             # 内置检查更新、SHA-256 校验与一键下载升级
 ├── config.py              # 配置/今日统计持久化与 Windows 开机自启
 ├── win_monitor.py         # Win32 键鼠、锁屏、WASAPI 音频与多显示器检测
 ├── tracker.py             # 久坐、看视频、离开重置与站立倒计时状态机

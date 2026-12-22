@@ -70,6 +70,7 @@ CMD_TOGGLE_PAUSE = 1004
 CMD_RESET = 1005
 CMD_AUTOSTART = 1006
 CMD_OPEN_LOGS = 1008
+CMD_CHECK_UPDATE = 1009
 CMD_EXIT = 1007
 
 
@@ -226,6 +227,7 @@ class SystemTrayIcon:
         on_reset: Callable[[], None],
         on_toggle_autostart: Callable[[], None],
         on_open_logs: Callable[[], None],
+        on_check_update: Callable[[], None],
         on_exit: Callable[[], None],
         get_is_paused: Callable[[], bool],
         get_is_autostart: Callable[[], bool],
@@ -238,6 +240,7 @@ class SystemTrayIcon:
         self._on_reset = on_reset
         self._on_toggle_autostart = on_toggle_autostart
         self._on_open_logs = on_open_logs
+        self._on_check_update = on_check_update
         self._on_exit = on_exit
         self._get_is_paused = get_is_paused
         self._get_is_autostart = get_is_autostart
@@ -358,6 +361,7 @@ class SystemTrayIcon:
                 "开机自动启动",
             )
             user32.AppendMenuW(menu, MF_STRING, CMD_OPEN_LOGS, "打开运行日志目录")
+            user32.AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, "检查更新")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, CMD_EXIT, "退出久坐提醒")
 
@@ -387,6 +391,8 @@ class SystemTrayIcon:
                 self._on_toggle_autostart()
             elif cmd == CMD_OPEN_LOGS:
                 self._on_open_logs()
+            elif cmd == CMD_CHECK_UPDATE:
+                self._on_check_update()
             elif cmd == CMD_EXIT:
                 self._on_exit()
         finally:

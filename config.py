@@ -97,6 +97,7 @@ class AppConfig:
     play_sound: bool = True
     multi_monitor_overlay: bool = True
     pause_countdown_on_activity: bool = False
+    auto_check_updates: bool = True
     max_log_total_mb: int = 5
     max_log_days: int = 7
     ignored_music_processes: list[str] = field(
