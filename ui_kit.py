@@ -70,6 +70,69 @@ def trim_process_memory() -> None:
         pass
 
 
+def set_app_user_model_id(app_id: str = "StandUpReminder.Desktop.App.1") -> None:
+    """设置 Windows AppUserModelID，确保任务栏与系统通知独立使用本应用图标而不与 python.exe 混淆。"""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass
+
+
+def apply_window_icons(window: tk.Misc, icon_path) -> None:
+    """通过 Win32 WM_SETICON 同时设置小图标(窗口标题栏)和大图标(下方任务栏)，确保高 DPI 清晰统一。"""
+    try:
+        from pathlib import Path
+
+        path = Path(icon_path)
+        if not path.exists():
+            return
+        try:
+            window.iconbitmap(str(path))
+        except Exception:
+            pass
+
+        window.update_idletasks()
+        u32 = ctypes.windll.user32
+        hwnd = u32.GetParent(window.winfo_id()) or window.winfo_id()
+
+        u32.LoadImageW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        u32.LoadImageW.restype = ctypes.c_void_p
+        u32.SendMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+        ]
+        u32.SendMessageW.restype = ctypes.c_ssize_t
+
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+
+        sm_x = u32.GetSystemMetrics(49) or 16
+        sm_y = u32.GetSystemMetrics(50) or 16
+        lg_x = u32.GetSystemMetrics(11) or 32
+        lg_y = u32.GetSystemMetrics(12) or 32
+
+        h_small = u32.LoadImageW(None, str(path), IMAGE_ICON, sm_x, sm_y, LR_LOADFROMFILE)
+        h_big = u32.LoadImageW(None, str(path), IMAGE_ICON, lg_x, lg_y, LR_LOADFROMFILE)
+        if h_small:
+            u32.SendMessageW(wintypes.HWND(hwnd), WM_SETICON, 0, h_small)
+        if h_big:
+            u32.SendMessageW(wintypes.HWND(hwnd), WM_SETICON, 1, h_big)
+        # 持有句柄避免被提前释放
+        window._win_icon_handles = (h_small, h_big)
+    except Exception:
+        pass
+
+
 def apply_dark_titlebar(window: tk.Misc) -> None:
     """启用 Windows 10/11 原生沉浸式深色标题栏，彻底消除白色窗口顶栏割裂感。"""
     try:
@@ -420,22 +483,26 @@ def render_rounded_panel(
     return ImageTk.PhotoImage(img.resize((width, height), Image.Resampling.LANCZOS))
 
 
-def _rounded_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
-    r = max(2.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
-    return [
-        x1 + r, y1,
-        x2 - r, y1,
-        x2, y1,
-        x2, y1 + r,
-        x2, y2 - r,
-        x2, y2,
-        x2 - r, y2,
-        x1 + r, y2,
-        x1, y2,
-        x1, y2 - r,
-        x1, y1 + r,
-        x1, y1,
-    ]
+def _rounded_rect_points(
+    x1: float, y1: float, x2: float, y2: float, r: float, segments: int = 8
+) -> list[float]:
+    """生成精确圆弧倒角多边形顶点（配合 smooth=False 使用，彻底消除 Tk B-spline 边缘歪曲与锯齿鼓包）。"""
+    ix1, iy1, ix2, iy2 = round(x1), round(y1), round(x2), round(y2)
+    r = max(1.0, min(float(r), (ix2 - ix1) / 2.0, (iy2 - iy1) / 2.0))
+    pts: list[float] = []
+    # 顺时针四个 90° 真圆弧：右上、右下、左下、左上
+    corners = (
+        (ix2 - r, iy1 + r, -math.pi / 2.0, 0.0),
+        (ix2 - r, iy2 - r, 0.0, math.pi / 2.0),
+        (ix1 + r, iy2 - r, math.pi / 2.0, math.pi),
+        (ix1 + r, iy1 + r, math.pi, 1.5 * math.pi),
+    )
+    for cx, cy, a0, a1 in corners:
+        for i in range(segments + 1):
+            ang = a0 + (a1 - a0) * (i / segments)
+            pts.append(cx + r * math.cos(ang))
+            pts.append(cy + r * math.sin(ang))
+    return pts
 
 
 class PillButton(tk.Canvas):
@@ -484,8 +551,7 @@ class PillButton(tk.Canvas):
         pts = _rounded_rect_points(1, 1, width - 2, height - 2, radius)
         self._bg_item = self.create_polygon(
             pts,
-            smooth=True,
-            splinesteps=18,
+            smooth=False,
             fill=bg,
             outline=border if border else "",
             width=1 if border else 0,

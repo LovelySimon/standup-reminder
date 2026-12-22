@@ -46,6 +46,8 @@ NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
 NIF_INFO = 0x00000010
 NIIF_INFO = 0x00000001
+NIIF_USER = 0x00000004
+NIIF_LARGE_ICON = 0x00000020
 
 MF_STRING = 0x00000000
 MF_SEPARATOR = 0x00000800
@@ -247,6 +249,7 @@ class SystemTrayIcon:
 
         self._hwnd: int = 0
         self._hicon: HICON = None
+        self._hicon_large: HICON = None
         self._thread: threading.Thread | None = None
         self._taskbar_created_msg: int = user32.RegisterWindowMessageW("TaskbarCreated")
         self._tooltip: str = APP_TITLE
@@ -286,7 +289,11 @@ class SystemTrayIcon:
         nid = self._make_nid(NIF_INFO)
         nid.szInfoTitle = title[:60]
         nid.szInfo = message[:240]
-        nid.dwInfoFlags = NIIF_INFO
+        if self._hicon_large:
+            nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON
+            nid.hBalloonIcon = self._hicon_large
+        else:
+            nid.dwInfoFlags = NIIF_INFO
         nid.uTimeoutOrVersion = 4000
         try:
             shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
@@ -317,11 +324,11 @@ class SystemTrayIcon:
         nid = self._make_nid(0)
         shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
 
-    def _load_hicon(self) -> HICON:
+    def _load_hicon(self, large: bool = False) -> HICON:
         if self._icon_path and self._icon_path.exists():
-            # 按当前系统 DPI 精确加载小图标尺寸 (SM_CXSMICON=49, SM_CYSMICON=50)，避免缩放发虚
-            cx = user32.GetSystemMetrics(49) or 16
-            cy = user32.GetSystemMetrics(50) or 16
+            # 按当前系统 DPI 精确加载小图标 (SM_CXSMICON=49/50) 或通知大图标 (SM_CXICON=11/12)
+            cx = user32.GetSystemMetrics(11 if large else 49) or (32 if large else 16)
+            cy = user32.GetSystemMetrics(12 if large else 50) or (32 if large else 16)
             h = user32.LoadImageW(
                 None,
                 str(self._icon_path),
@@ -439,7 +446,8 @@ class SystemTrayIcon:
             hinst,
             None,
         )
-        self._hicon = self._load_hicon()
+        self._hicon = self._load_hicon(large=False)
+        self._hicon_large = self._load_hicon(large=True)
         if self._hwnd:
             if self._add_icon():
                 log.info("系统托盘图标已注册成功 (hwnd=%s)", self._hwnd)

@@ -537,6 +537,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     enable_high_dpi()
+    from ui_kit import set_app_user_model_id
+
+    set_app_user_model_id()
     args = parse_args(argv if argv is not None else sys.argv[1:])
 
     store = ConfigStore()

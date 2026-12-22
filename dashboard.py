@@ -18,6 +18,7 @@ from ui_kit import (
     PALETTE,
     _rounded_rect_points,
     apply_dark_titlebar,
+    apply_window_icons,
     render_app_emblem,
     render_chronograph_dial,
     trim_process_memory,
@@ -26,12 +27,32 @@ from updater import ReleaseInfo
 from version import APP_VERSION
 
 
+def _blend_hex(hex_a: str, hex_b: str, t: float) -> str:
+    a = hex_a.lstrip("#")
+    b = hex_b.lstrip("#")
+    ra, ga, ba = int(a[0:2], 16), int(a[2:4], 16), int(a[4:6], 16)
+    rb, gb, bb = int(b[0:2], 16), int(b[2:4], 16), int(b[4:6], 16)
+    r = int(round(ra + (rb - ra) * t))
+    g = int(round(ga + (gb - ga) * t))
+    bl = int(round(ba + (bb - ba) * t))
+    return f"#{r:02x}{g:02x}{bl:02x}"
+
+
+def _derive_3d_colors(bg_hex: str) -> tuple[str, str]:
+    """根据按钮底色自动推导立体底部厚边阴影色与顶部高光倒角色。"""
+    shadow = _blend_hex(bg_hex, "#040507", 0.62)
+    shine = _blend_hex(bg_hex, "#FFFFFF", 0.24)
+    return shadow, shine
+
+
 class _HitItem:
-    """单画布轻量交互区域（按钮 / 开关 / 步进器 / 分段项）。"""
+    """单画布立体键帽交互区域（底投影厚边 + 主面 + 顶部高光棱线 + 按压下沉反馈）。"""
 
     __slots__ = (
         "tag",
+        "shadow_id",
         "poly_id",
+        "shine_id",
         "text_id",
         "on_click",
         "bg",
@@ -39,13 +60,21 @@ class _HitItem:
         "border",
         "hover_border",
         "fg",
+        "shadow_color",
+        "shine_color",
+        "hover_shine_color",
         "hovered",
+        "pressed",
+        "box",
+        "radius",
     )
 
     def __init__(
         self,
         tag: str,
+        shadow_id: int,
         poly_id: int,
+        shine_id: int,
         text_id: int | None,
         on_click: Callable[[], None],
         bg: str,
@@ -55,7 +84,9 @@ class _HitItem:
         fg: str,
     ) -> None:
         self.tag = tag
+        self.shadow_id = shadow_id
         self.poly_id = poly_id
+        self.shine_id = shine_id
         self.text_id = text_id
         self.on_click = on_click
         self.bg = bg
@@ -63,7 +94,18 @@ class _HitItem:
         self.border = border
         self.hover_border = hover_border
         self.fg = fg
+        self.shadow_color, self.shine_color = _derive_3d_colors(bg)
+        _, self.hover_shine_color = _derive_3d_colors(hover_bg)
         self.hovered = False
+        self.pressed = False
+        self.box: tuple[float, float, float, float] = (0.0, 0.0, 40.0, 24.0)
+        self.radius: float = 8.0
+
+    def all_ids(self) -> list[int]:
+        ids = [self.shadow_id, self.poly_id, self.shine_id]
+        if self.text_id is not None:
+            ids.append(self.text_id)
+        return ids
 
 
 class DashboardWindow:
@@ -106,11 +148,9 @@ class DashboardWindow:
         self.root.minsize(780, 560)
         self.root.protocol("WM_DELETE_WINDOW", self.on_minimize_to_tray)
 
+        self._icon_path = icon_path
         if icon_path and icon_path.exists():
-            try:
-                self.root.iconbitmap(str(icon_path))
-            except Exception:
-                pass
+            apply_window_icons(self.root, icon_path)
 
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
@@ -124,6 +164,7 @@ class DashboardWindow:
         self._w = win_w
         self._h = win_h
         self._tab = "timing"  # timing | prefs
+        self._focus_timer_mode = False  # 窗口内放大计时器（专注模式）
         self._banner_visible = False
         self._banner_msg = ""
         self._banner_btn_text = "一键下载安装"
@@ -183,6 +224,8 @@ class DashboardWindow:
 
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         apply_dark_titlebar(self.root)
+        if self._icon_path and self._icon_path.exists():
+            apply_window_icons(self.root, self._icon_path)
 
     # =========================================================================
     # 场景图初始化（全部元素一次性创建，缩放只更新坐标，不销毁/重建控件）
@@ -248,12 +291,9 @@ class DashboardWindow:
         self._banner_ids = [
             self._id_banner_bg,
             self._id_banner_txt,
-            self._btn_upd_install.poly_id,
-            self._btn_upd_install.text_id,
-            self._btn_upd_page.poly_id,
-            self._btn_upd_page.text_id,
-            self._btn_upd_close.poly_id,
-            self._btn_upd_close.text_id,
+            *self._btn_upd_install.all_ids(),
+            *self._btn_upd_page.all_ids(),
+            *self._btn_upd_close.all_ids(),
         ]
         self._set_items_state(self._banner_ids, "hidden")
 
@@ -262,20 +302,29 @@ class DashboardWindow:
         self._id_left_title = c.create_text(
             0, 0, anchor="w", text="本次连续久坐", fill=PALETTE["text_primary"], font=(FONT_ZH, 11, "bold")
         )
+        self._btn_zoom_timer = self._make_button(
+            "act_zoom", "放大计时", self._toggle_focus_timer,
+            PALETTE["bg_surface_alt"], PALETTE["bg_elevated"], PALETTE["border"], PALETTE["border_light"],
+            PALETTE["text_secondary"], font_size=8,
+        )
         self._id_rem_badge = c.create_text(
             0, 0, anchor="e", text=self._rem_text, fill=PALETTE["jade_text"], font=(FONT_DISPLAY, 10, "bold")
         )
 
-        self._id_dial_img = c.create_image(0, 0, image=self._dial_img)
+        self._id_dial_img = c.create_image(0, 0, image=self._dial_img, tags=("dial_hit",))
         self._id_dial_time = c.create_text(
-            0, 0, text=self._time_text, fill=PALETTE["text_primary"], font=(FONT_DISPLAY, 38, "bold")
+            0, 0, text=self._time_text, fill=PALETTE["text_primary"], font=(FONT_DISPLAY, 38, "bold"),
+            tags=("dial_hit",),
         )
         self._id_dial_limit = c.create_text(
-            0, 0, text=self._limit_text, fill=PALETTE["text_muted"], font=(FONT_DISPLAY, 12, "normal")
+            0, 0, text=self._limit_text, fill=PALETTE["text_muted"], font=(FONT_DISPLAY, 12, "normal"),
+            tags=("dial_hit",),
         )
         self._id_dial_sub = c.create_text(
-            0, 0, text=self._sub_text, fill=PALETTE["jade_text"], font=(FONT_ZH, 9, "bold")
+            0, 0, text=self._sub_text, fill=PALETTE["jade_text"], font=(FONT_ZH, 9, "bold"),
+            tags=("dial_hit",),
         )
+        c.tag_bind("dial_hit", "<Double-Button-1>", lambda _e: self._toggle_focus_timer())
 
         self._id_ratio_bg = c.create_rectangle(0, 0, 1, 1, fill="#1F2430", outline="")
         self._id_ratio_in = c.create_rectangle(0, 0, 0, 0, fill=PALETTE["sky"], outline="")
@@ -350,6 +399,19 @@ class DashboardWindow:
             0, 0, anchor="e", text=self._log_usage_text, fill=PALETTE["text_muted"], font=(FONT_ZH, 8)
         )
 
+        self._right_panel_ids: list[int] = [
+            self._id_stats_card,
+            self._id_stats_title,
+            self._id_break_total,
+            self._id_cfg_card,
+            *self._btn_tab_timing.all_ids(),
+            *self._btn_tab_prefs.all_ids(),
+            self._id_toast,
+            self._id_log_info,
+        ]
+        for box, strip, val_id, lbl_id in self._stat_tiles:
+            self._right_panel_ids.extend([box, strip, val_id, lbl_id])
+
         # ---- Tab 1: 计时规则 ----
         self._timing_ids: list[int] = []
         self._timing_rows: list[tuple[int, int, int | None]] = []
@@ -371,7 +433,7 @@ class DashboardWindow:
         self._step_snooze = self._make_stepper("snooze", lambda d: self._step_value("snooze", d))
         self._step_away = self._make_stepper("away", lambda d: self._step_value("away", d))
         for m_btn, lbl_id, p_btn in (self._step_sit, self._step_snooze, self._step_away):
-            self._timing_ids.extend([m_btn.poly_id, m_btn.text_id, lbl_id, p_btn.poly_id, p_btn.text_id])
+            self._timing_ids.extend([*m_btn.all_ids(), lbl_id, *p_btn.all_ids()])
 
         self._stand_pills: dict[int, _HitItem] = {}
         for mins in (1, 2, 3, 5):
@@ -381,7 +443,7 @@ class DashboardWindow:
                 PALETTE["text_secondary"], font_size=9,
             )
             self._stand_pills[mins] = btn
-            self._timing_ids.extend([btn.poly_id, btn.text_id])
+            self._timing_ids.extend(btn.all_ids())
 
         # ---- Tab 2: 检测与偏好（7 个滑动开关） ----
         self._prefs_ids: list[int] = []
@@ -402,7 +464,7 @@ class DashboardWindow:
             tag = f"sw_{key}"
             track = c.create_polygon(
                 _rounded_rect_points(0, 0, 42, 22, 11),
-                smooth=True, splinesteps=14,
+                smooth=False,
                 fill="#2A303E", outline="#3A4254", width=1, tags=(tag,),
             )
             thumb = c.create_oval(3, 3, 19, 19, fill="#FFFFFF", outline="", tags=(tag,))
@@ -419,8 +481,7 @@ class DashboardWindow:
     def _make_poly(self, fill: str, outline: str) -> int:
         return self.canvas.create_polygon(
             _rounded_rect_points(0, 0, 20, 20, 8),
-            smooth=True,
-            splinesteps=14,
+            smooth=False,
             fill=fill,
             outline=outline,
             width=1 if outline else 0,
@@ -440,24 +501,33 @@ class DashboardWindow:
         bold: bool = False,
     ) -> _HitItem:
         c = self.canvas
+        shadow_col, shine_col = _derive_3d_colors(bg)
+        shadow = c.create_polygon(
+            _rounded_rect_points(0, 2, 40, 26, 8),
+            smooth=False,
+            fill=shadow_col,
+            outline="",
+            tags=(tag,),
+        )
         poly = c.create_polygon(
             _rounded_rect_points(0, 0, 40, 24, 8),
-            smooth=True,
-            splinesteps=14,
+            smooth=False,
             fill=bg,
             outline=border if border else "",
             width=1 if border else 0,
             tags=(tag,),
         )
+        shine = c.create_line(8, 1, 32, 1, fill=shine_col, width=1, tags=(tag,))
         txt = c.create_text(
             0, 0, text=text, fill=fg, font=(FONT_ZH, font_size, "bold" if bold else "normal"), tags=(tag,)
         )
-        item = _HitItem(tag, poly, txt, on_click, bg, hover_bg, border, hover_border, fg)
+        item = _HitItem(tag, shadow, poly, shine, txt, on_click, bg, hover_bg, border, hover_border, fg)
         self._hits[tag] = item
 
         c.tag_bind(tag, "<Enter>", lambda _e, t=tag: self._on_hit_enter(t))
         c.tag_bind(tag, "<Leave>", lambda _e, t=tag: self._on_hit_leave(t))
-        c.tag_bind(tag, "<Button-1>", lambda _e, t=tag: self._hits[t].on_click())
+        c.tag_bind(tag, "<ButtonPress-1>", lambda _e, t=tag: self._on_hit_press(t))
+        c.tag_bind(tag, "<ButtonRelease-1>", lambda _e, t=tag: self._on_hit_release(t))
         return item
 
     def _make_stepper(
@@ -482,13 +552,36 @@ class DashboardWindow:
         it = self._hits[tag]
         it.hovered = True
         self.canvas.itemconfigure(it.poly_id, fill=it.hover_bg, outline=it.hover_border or "")
+        self.canvas.itemconfigure(it.shine_id, fill=it.hover_shine_color)
         self.canvas.configure(cursor="hand2")
 
     def _on_hit_leave(self, tag: str) -> None:
         it = self._hits[tag]
         it.hovered = False
+        was_pressed = it.pressed
+        it.pressed = False
         self.canvas.itemconfigure(it.poly_id, fill=it.bg, outline=it.border or "")
+        self.canvas.itemconfigure(it.shine_id, fill=it.shine_color)
+        if was_pressed:
+            self._apply_button_geometry(it)
         self.canvas.configure(cursor="")
+
+    def _on_hit_press(self, tag: str) -> None:
+        it = self._hits[tag]
+        it.pressed = True
+        self._apply_button_geometry(it)
+        self.canvas.itemconfigure(it.shine_id, fill=it.bg)
+
+    def _on_hit_release(self, tag: str) -> None:
+        it = self._hits[tag]
+        was_pressed = it.pressed
+        it.pressed = False
+        self._apply_button_geometry(it)
+        self.canvas.itemconfigure(
+            it.shine_id, fill=it.hover_shine_color if it.hovered else it.shine_color
+        )
+        if was_pressed and it.hovered:
+            it.on_click()
 
     def _style_button(
         self, it: _HitItem, bg: str, hover_bg: str, border: str, hover_border: str, fg: str
@@ -498,10 +591,17 @@ class DashboardWindow:
         it.border = border
         it.hover_border = hover_border
         it.fg = fg
+        it.shadow_color, it.shine_color = _derive_3d_colors(bg)
+        _, it.hover_shine_color = _derive_3d_colors(hover_bg)
+        self.canvas.itemconfigure(it.shadow_id, fill=it.shadow_color)
         self.canvas.itemconfigure(
             it.poly_id,
             fill=it.hover_bg if it.hovered else it.bg,
             outline=(it.hover_border if it.hovered else it.border) or "",
+        )
+        self.canvas.itemconfigure(
+            it.shine_id,
+            fill=it.hover_shine_color if it.hovered else it.shine_color,
         )
         if it.text_id is not None:
             self.canvas.itemconfigure(it.text_id, fill=fg)
@@ -509,12 +609,25 @@ class DashboardWindow:
     def _place_poly(self, item_id: int, x1: float, y1: float, x2: float, y2: float, r: float) -> None:
         self.canvas.coords(item_id, *_rounded_rect_points(x1, y1, x2, y2, r))
 
+    def _apply_button_geometry(self, it: _HitItem) -> None:
+        x1, y1, x2, y2 = it.box
+        r = it.radius
+        # 底部立体厚边（固定在原位 +2.5px，形成物理键帽底座）
+        self._place_poly(it.shadow_id, x1, y1 + 2.5, x2, y2 + 2.5, r)
+        # 按下时键帽面整体下沉 1.5px 压入底座，松手回弹
+        dy = 1.5 if it.pressed else 0.0
+        self._place_poly(it.poly_id, x1, y1 + dy, x2, y2 + dy, r)
+        inset = max(4.0, min(r + 1.0, (x2 - x1) / 3.0))
+        self.canvas.coords(it.shine_id, round(x1 + inset), round(y1 + dy + 1), round(x2 - inset), round(y1 + dy + 1))
+        if it.text_id is not None:
+            self.canvas.coords(it.text_id, (x1 + x2) / 2.0, (y1 + y2) / 2.0 + dy)
+
     def _place_button(
         self, it: _HitItem, x1: float, y1: float, x2: float, y2: float, r: float
     ) -> None:
-        self._place_poly(it.poly_id, x1, y1, x2, y2, r)
-        if it.text_id is not None:
-            self.canvas.coords(it.text_id, (x1 + x2) / 2.0, (y1 + y2) / 2.0)
+        it.box = (x1, y1, x2, y2)
+        it.radius = r
+        self._apply_button_geometry(it)
 
     def _set_items_state(self, ids: list[int], state: str) -> None:
         for item_id in ids:
@@ -581,55 +694,81 @@ class DashboardWindow:
             self._place_button(self._btn_upd_install, bx - 102, bcy - 14, bx, bcy + 14, 8)
             body_top = 126
 
-        # ---- 3. 双栏主体区域 ----
+        # ---- 3. 双栏主体区域（或专注放大计时器全宽模式） ----
         body_bot = h - 20
         body_w = max(400, w - 2 * pad)
         gap = 16
-        left_w = max(310, min(480, int(body_w * 0.41)))
-        lx1, lx2 = pad, pad + left_w
-        rx1, rx2 = lx2 + gap, w - pad
+        if self._focus_timer_mode:
+            lx1, lx2 = pad, w - pad
+            rx1, rx2 = lx2 + gap, w - pad
+        else:
+            left_w = max(310, int(body_w * 0.44))
+            lx1, lx2 = pad, pad + left_w
+            rx1, rx2 = lx2 + gap, w - pad
 
-        # 左栏卡片
+        # 左栏卡片（专注模式下铺满整个窗口）
         self._place_poly(self._id_left_card, lx1, body_top, lx2, body_bot, 16)
         c.coords(self._id_left_title, lx1 + 22, body_top + 26)
+        self._place_button(self._btn_zoom_timer, lx1 + 128, body_top + 13, lx1 + 198, body_top + 39, 8)
         c.coords(self._id_rem_badge, lx2 - 22, body_top + 26)
 
-        # 左栏底部锚定元素（由下向上排，绝不溢出）
-        inner_lx1, inner_lx2 = lx1 + 22, lx2 - 22
-        inner_lw = inner_lx2 - inner_lx1
-        half_btn_w = (inner_lw - 10) / 2.0
+        # 左栏底部锚定元素（普通模式两排 2x2；专注放大模式单排紧凑布局，给大表盘留出最大纵向空间）
+        if self._focus_timer_mode:
+            ctrl_w = min(640.0, (lx2 - lx1) - 44)
+            inner_lx1 = (lx1 + lx2 - ctrl_w) / 2.0
+            inner_lx2 = inner_lx1 + ctrl_w
+            btn_gap = 10.0
+            q_w = (ctrl_w - 3 * btn_gap) / 4.0
+            r1_y2 = body_bot - 16
+            r1_y1 = r1_y2 - 38
+            bx = inner_lx1
+            for btn in (self._btn_stand, self._btn_preview, self._btn_pause, self._btn_reset):
+                self._place_button(btn, bx, r1_y1, bx + q_w, r1_y2, 10)
+                bx += q_w + btn_gap
+            lcx = (lx1 + lx2) / 2.0
+            away_y = r1_y1 - 16
+            brk_y = away_y - 18
+            bar_y = brk_y - 16
+        else:
+            inner_lx1, inner_lx2 = lx1 + 22, lx2 - 22
+            inner_lw = inner_lx2 - inner_lx1
+            half_btn_w = (inner_lw - 10) / 2.0
 
-        r2_y2 = body_bot - 18
-        r2_y1 = r2_y2 - 36
-        self._place_button(self._btn_pause, inner_lx1, r2_y1, inner_lx1 + half_btn_w, r2_y2, 10)
-        self._place_button(self._btn_reset, inner_lx2 - half_btn_w, r2_y1, inner_lx2, r2_y2, 10)
+            r2_y2 = body_bot - 18
+            r2_y1 = r2_y2 - 36
+            self._place_button(self._btn_pause, inner_lx1, r2_y1, inner_lx1 + half_btn_w, r2_y2, 10)
+            self._place_button(self._btn_reset, inner_lx2 - half_btn_w, r2_y1, inner_lx2, r2_y2, 10)
 
-        r1_y2 = r2_y1 - 10
-        r1_y1 = r1_y2 - 42
-        self._place_button(self._btn_stand, inner_lx1, r1_y1, inner_lx1 + half_btn_w, r1_y2, 12)
-        self._place_button(self._btn_preview, inner_lx2 - half_btn_w, r1_y1, inner_lx2, r1_y2, 12)
+            r1_y2 = r2_y1 - 10
+            r1_y1 = r1_y2 - 42
+            self._place_button(self._btn_stand, inner_lx1, r1_y1, inner_lx1 + half_btn_w, r1_y2, 12)
+            self._place_button(self._btn_preview, inner_lx2 - half_btn_w, r1_y1, inner_lx2, r1_y2, 12)
 
-        lcx = (lx1 + lx2) / 2.0
-        away_y = r1_y1 - 20
-        brk_y = away_y - 20
-        bar_y = brk_y - 20
+            lcx = (lx1 + lx2) / 2.0
+            away_y = r1_y1 - 18
+            brk_y = away_y - 19
+            bar_y = brk_y - 18
+
         c.coords(self._id_away, lcx, away_y)
         c.coords(self._id_breakdown, lcx, brk_y)
         self._layout_ratio_bar(inner_lx1, bar_y, inner_lx2)
 
         # 表盘居中于上方剩余空间
         dial_top = body_top + 44
-        dial_bot = bar_y - 12
+        dial_bot = bar_y - 10
         dial_cy = (dial_top + dial_bot) / 2.0
         c.coords(self._id_dial_img, lcx, dial_cy)
 
         sc = self.dial_size / 256.0
         c.coords(self._id_dial_time, lcx, dial_cy - 12 * sc)
-        c.coords(self._id_dial_limit, lcx, dial_cy + 28 * sc)
-        c.coords(self._id_dial_sub, lcx, dial_cy + 52 * sc)
+        c.coords(self._id_dial_limit, lcx, dial_cy + 30 * sc)
+        c.coords(self._id_dial_sub, lcx, dial_cy + 56 * sc)
 
         if allow_dial_redraw:
             self._commit_dial_resize()
+
+        if self._focus_timer_mode:
+            return
 
         # ---- 4. 右上：今日统计卡片 ----
         st_y1 = body_top
@@ -738,25 +877,50 @@ class DashboardWindow:
         pad = 24
         body_top = 126 if self._banner_visible else 74
         body_w = max(400, self._w - 2 * pad)
-        left_w = max(310, min(480, int(body_w * 0.41)))
-        avail_h = (self._h - 20) - body_top - 220
-        new_size = max(176, min(352, int(min(left_w - 52, avail_h))))
+        card_w = body_w if self._focus_timer_mode else max(310, int(body_w * 0.44))
+        reserved_h = 152 if self._focus_timer_mode else 200
+        avail_h = (self._h - 20) - body_top - reserved_h
+        max_cap = 660 if self._focus_timer_mode else 520
+        new_size = max(192, min(max_cap, int(min(card_w - 36, avail_h))))
         new_size = (new_size // 16) * 16
         if new_size != self.dial_size:
             self.dial_size = new_size
             sc = new_size / 256.0
             self.canvas.itemconfigure(
-                self._id_dial_time, font=(FONT_DISPLAY, max(28, int(38 * sc)), "bold")
+                self._id_dial_time, font=(FONT_DISPLAY, max(28, int(40 * sc)), "bold")
             )
             self.canvas.itemconfigure(
-                self._id_dial_limit, font=(FONT_DISPLAY, max(10, int(12 * sc)), "normal")
+                self._id_dial_limit, font=(FONT_DISPLAY, max(10, int(13 * sc)), "normal")
             )
             self.canvas.itemconfigure(
-                self._id_dial_sub, font=(FONT_ZH, max(8, int(9 * sc)), "bold")
+                self._id_dial_sub, font=(FONT_ZH, max(8, int(10 * sc)), "bold")
             )
             self._dial_cache_key = None
             self._render_dial_if_needed(self._last_ratio, self._last_accent)
             self._layout(self._w, self._h, allow_dial_redraw=False)
+
+    def _toggle_focus_timer(self) -> None:
+        self._focus_timer_mode = not self._focus_timer_mode
+        if self._focus_timer_mode:
+            self._set_items_state(self._right_panel_ids, "hidden")
+            self._set_items_state(self._timing_ids, "hidden")
+            self._set_items_state(self._prefs_ids, "hidden")
+            self.canvas.itemconfigure(self._btn_zoom_timer.text_id, text="还原面板")
+            self._style_button(
+                self._btn_zoom_timer,
+                PALETTE["jade_soft"], "#144236", PALETTE["jade"], PALETTE["jade_bright"], PALETTE["jade_text"],
+            )
+        else:
+            self._set_items_state(self._right_panel_ids, "normal")
+            self._set_items_state(self._timing_ids, "normal" if self._tab == "timing" else "hidden")
+            self._set_items_state(self._prefs_ids, "normal" if self._tab == "prefs" else "hidden")
+            self.canvas.itemconfigure(self._btn_zoom_timer.text_id, text="放大计时")
+            self._style_button(
+                self._btn_zoom_timer,
+                PALETTE["bg_surface_alt"], PALETTE["bg_elevated"], PALETTE["border"], PALETTE["border_light"],
+                PALETTE["text_secondary"],
+            )
+        self._layout(self._w, self._h, allow_dial_redraw=True)
 
     def _render_dial_if_needed(self, ratio: float, accent: str) -> None:
         self._last_ratio = ratio
@@ -962,6 +1126,8 @@ class DashboardWindow:
         self.root.lift()
         self.root.focus_force()
         apply_dark_titlebar(self.root)
+        if self._icon_path and self._icon_path.exists():
+            apply_window_icons(self.root, self._icon_path)
 
     def hide_to_tray(self) -> None:
         self.root.withdraw()
@@ -1040,9 +1206,17 @@ class DashboardWindow:
         self._last_video_sec = view.session_video_seconds
         pad = 24
         body_w = max(400, self._w - 2 * pad)
-        left_w = max(310, min(480, int(body_w * 0.41)))
-        bar_y = (self._h - 20) - 18 - 36 - 10 - 42 - 60
-        self._layout_ratio_bar(pad + 22, bar_y, pad + left_w - 22)
+        if self._focus_timer_mode:
+            ctrl_w = min(640.0, body_w - 44)
+            bx1 = (self._w - ctrl_w) / 2.0
+            bx2 = bx1 + ctrl_w
+            bar_y = (self._h - 20) - 16 - 38 - 50
+        else:
+            left_w = max(310, int(body_w * 0.44))
+            bx1 = pad + 22
+            bx2 = pad + left_w - 22
+            bar_y = (self._h - 20) - 18 - 36 - 10 - 42 - 55
+        self._layout_ratio_bar(bx1, bar_y, bx2)
 
         c.itemconfigure(
             self._id_breakdown,
