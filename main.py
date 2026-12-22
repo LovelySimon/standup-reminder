@@ -500,6 +500,14 @@ class StandUpApp:
         log.info("久坐提醒助手正在退出")
         self._stop_event.set()
         try:
+            w, h = self.dashboard.get_current_window_size()
+            if (w, h) != (self.config.window_width, self.config.window_height):
+                self.config.window_width = w
+                self.config.window_height = h
+                self.store.save_config(self.config)
+        except Exception:
+            pass
+        try:
             self.store.save_stats(self.stats)
         except Exception:
             log.exception("退出前保存统计失败")

@@ -98,6 +98,8 @@ class AppConfig:
     multi_monitor_overlay: bool = True
     pause_countdown_on_activity: bool = False
     auto_check_updates: bool = True
+    window_width: int = 920
+    window_height: int = 650
     max_log_total_mb: int = 5
     max_log_days: int = 7
     ignored_music_processes: list[str] = field(
@@ -114,6 +116,8 @@ class AppConfig:
         self.away_reset_seconds = max(15, min(1800, int(self.away_reset_seconds)))
         self.input_active_window_seconds = max(3, min(120, int(self.input_active_window_seconds)))
         self.video_grace_seconds = max(0, min(60, int(self.video_grace_seconds)))
+        self.window_width = max(780, min(3840, int(self.window_width)))
+        self.window_height = max(560, min(2160, int(self.window_height)))
         self.max_log_total_mb = max(1, min(50, int(self.max_log_total_mb)))
         self.max_log_days = max(1, min(90, int(self.max_log_days)))
         self.ignored_music_processes = [

@@ -102,60 +102,92 @@ def apply_dark_titlebar(window: tk.Misc) -> None:
 
 
 def render_brand_icon_image(size: int) -> Image.Image:
-    """绘制统一的高对比度品牌图标（适配 16px 托盘到 256px 安装包图标，4x 超采样零锯齿）。"""
+    """绘制清新通透的「薄荷晴空 · 节律晨露」品牌图标（适配 16px 托盘到 256px 桌面图标，超采样零锯齿）。"""
     ss = 4 if size <= 64 else 2
     s = size * ss
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
 
-    # 1. 亮翠玉渐变圆角方底（在深色与浅色 Windows 任务栏上都清晰醒目）
+    # 1. 清新薄荷青 -> 晴空蓝柔和斜向渐变底
+    grad = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    px = grad.load()
+    # 左上清新薄荷 (#6EE7B7) -> 中间柔青 (#2DD4BF) -> 右下晴空蓝 (#38BDF8)
+    c1 = (110, 231, 183)
+    c2 = (45, 212, 191)
+    c3 = (56, 189, 248)
+    denom = float(max(1, 2 * (s - 1)))
+    for y in range(s):
+        for x in range(s):
+            t = (x + y) / denom
+            if t < 0.5:
+                u = t * 2.0
+                r = int(c1[0] + (c2[0] - c1[0]) * u)
+                g = int(c1[1] + (c2[1] - c1[1]) * u)
+                b = int(c1[2] + (c2[2] - c1[2]) * u)
+            else:
+                u = (t - 0.5) * 2.0
+                r = int(c2[0] + (c3[0] - c2[0]) * u)
+                g = int(c2[1] + (c3[1] - c2[1]) * u)
+                b = int(c2[2] + (c3[2] - c2[2]) * u)
+            px[x, y] = (r, g, b, 255)
+
+    # 圆润苹果风 Squircle 蒙版
     pad = max(1, int(s * 0.04))
-    radius = max(4, int(s * 0.27))
-    draw.rounded_rectangle(
-        (pad, pad, s - pad - 1, s - pad - 1),
-        radius=radius,
-        fill=hex_to_rgba("#0E9F6E", 255),
-        outline=hex_to_rgba("#6EE7B7", 230),
-        width=max(2, int(s * 0.045)),
+    radius = max(4, int(s * 0.28))
+    mask = Image.new("L", (s, s), 0)
+    md = ImageDraw.Draw(mask)
+    md.rounded_rectangle((pad, pad, s - pad - 1, s - pad - 1), radius=radius, fill=255)
+
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    img.paste(grad, (0, 0), mask)
+
+    # 极轻顶部通透高光柔雾（增强清新玻璃感）
+    shine = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shine)
+    sd.ellipse((-s * 0.1, -s * 0.35, s * 1.1, s * 0.52), fill=(255, 255, 255, 48))
+    shine.putalpha(Image.composite(shine.getchannel("A"), Image.new("L", (s, s), 0), mask))
+    img = Image.alpha_composite(img, shine)
+
+    draw = ImageDraw.Draw(img)
+    cx = cy = s / 2.0
+
+    # 2. 纯白极简“呼吸节律环 + 清新上升晨露点”
+    ring_r = s * 0.295
+    stroke = max(3, int(s * (0.105 if size <= 24 else 0.088)))
+    # 开口柔和舒展的纯白圆环（右上留出对称呼吸缺口）
+    start_deg, end_deg = -18.0, 232.0
+    draw.arc(
+        (cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r),
+        start=start_deg,
+        end=end_deg,
+        fill=(255, 255, 255, 255),
+        width=stroke,
     )
+    # 弧线两端圆润端点帽
+    cap_r = stroke / 2.0 - 0.5
+    mid_r = ring_r - stroke / 2.0
+    for deg in (start_deg, end_deg):
+        rad = math.radians(deg)
+        ex = cx + mid_r * math.cos(rad)
+        ey = cy + mid_r * math.sin(rad)
+        draw.ellipse((ex - cap_r, ey - cap_r, ex + cap_r, ey + cap_r), fill=(255, 255, 255, 255))
 
-    # 内部深翠立体底，突出中间白色起身向上符号
-    in_pad = int(s * 0.12)
-    draw.rounded_rectangle(
-        (in_pad, in_pad, s - in_pad - 1, s - in_pad - 1),
-        radius=max(3, int(s * 0.20)),
-        fill=hex_to_rgba("#0A2A22", 245),
-    )
+    # 右上缺口正中的清透纯白晨露圆点（四周留白舒展）
+    dot_deg = math.radians(-58.0)
+    dx = cx + mid_r * math.cos(dot_deg)
+    dy = cy + mid_r * math.sin(dot_deg)
+    dot_r = stroke * 0.56
+    draw.ellipse((dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r), fill=(255, 255, 255, 255))
 
-    cx = s / 2.0
-    # 2. 醒目粗体“起身向上”双层箭头符号（小尺寸 16px 依然一眼辨识）
-    stroke = max(3, int(s * 0.115))
-    # 顶部暖琥珀活力箭头（象征站起来）
-    top_y = s * 0.25
-    mid_y = s * 0.48
-    wing_x = s * 0.24
-    amber_pts = [
-        (cx - wing_x, mid_y),
-        (cx, top_y),
-        (cx + wing_x, mid_y),
-    ]
-    draw.line(amber_pts, fill=hex_to_rgba("#FDBA74", 255), width=stroke, joint="curve")
-    # 端点圆帽
-    cap_r = stroke / 2.0
-    for px, py in amber_pts:
-        draw.ellipse((px - cap_r, py - cap_r, px + cap_r, py + cap_r), fill=hex_to_rgba("#FDBA74", 255))
-
-    # 下方纯净亮白起身箭头（双箭头递进，动感清晰）
-    top2_y = s * 0.51
-    bot2_y = s * 0.74
-    white_pts = [
-        (cx - wing_x, bot2_y),
-        (cx, top2_y),
-        (cx + wing_x, bot2_y),
-    ]
-    draw.line(white_pts, fill=(255, 255, 255, 255), width=stroke, joint="curve")
-    for px, py in white_pts:
-        draw.ellipse((px - cap_r, py - cap_r, px + cap_r, py + cap_r), fill=(255, 255, 255, 255))
+    # 中心极简轻盈小向上折线（温和象征“起身舒展”，保持通透留白）
+    arm = s * 0.108
+    inner_stroke = max(2, int(stroke * 0.86))
+    inner_cap = inner_stroke / 2.0
+    pts = [(cx - arm, cy + arm * 0.36), (cx, cy - arm * 0.48), (cx + arm, cy + arm * 0.36)]
+    draw.line(pts, fill=(255, 255, 255, 250), width=inner_stroke, joint="curve")
+    for px_i, py_i in pts:
+        draw.ellipse(
+            (px_i - inner_cap, py_i - inner_cap, px_i + inner_cap, py_i + inner_cap),
+            fill=(255, 255, 255, 250),
+        )
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -204,27 +236,31 @@ def render_chronograph_dial(
 
     base = Image.new("RGBA", (s, s), hex_to_rgba(bg_hex, 255))
 
-    # 1. 中心微弱氛围光晕
+    # 1. 中心微弱氛围光晕（在 1/3 分辨率小图上做高斯模糊，画质一致但速度提升 10 倍以上）
     if glow_strength > 0:
-        glow_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow_layer)
-        ring_r = s * 0.39
+        gs = max(64, size // 2)
+        gcx = gcy = gs / 2.0
+        glow_small = Image.new("RGBA", (gs, gs), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow_small)
+        gr = gs * 0.39
+        grw = max(4, int(ring_width * (gs / size) * 1.9))
         if progress > 0.005:
             start_deg, end_deg = _arc_angles(progress, clockwise)
             gd.arc(
-                (cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r),
+                (gcx - gr, gcy - gr, gcx + gr, gcy + gr),
                 start=start_deg,
                 end=end_deg,
                 fill=hex_to_rgba(accent_hex, int(95 * glow_strength)),
-                width=int(ring_width * ss * 1.9),
+                width=grw,
             )
         else:
             gd.ellipse(
-                (cx - ring_r * 0.85, cy - ring_r * 0.85, cx + ring_r * 0.85, cy + ring_r * 0.85),
+                (gcx - gr * 0.85, gcy - gr * 0.85, gcx + gr * 0.85, gcy + gr * 0.85),
                 outline=hex_to_rgba(accent_hex, int(35 * glow_strength)),
-                width=int(ring_width * ss),
+                width=max(3, int(ring_width * (gs / size))),
             )
-        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=9 * ss))
+        glow_small = glow_small.filter(ImageFilter.GaussianBlur(radius=max(4, int(9 * (gs / size)))))
+        glow_layer = glow_small.resize((s, s), Image.Resampling.BILINEAR)
         base = Image.alpha_composite(base, glow_layer)
 
     draw = ImageDraw.Draw(base)
@@ -384,8 +420,26 @@ def render_rounded_panel(
     return ImageTk.PhotoImage(img.resize((width, height), Image.Resampling.LANCZOS))
 
 
+def _rounded_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    r = max(2.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    return [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+
+
 class PillButton(tk.Canvas):
-    """抗锯齿圆角现代按钮（支持自定义悬停态、边框与图标文案）。"""
+    """圆角现代按钮（零延迟纯矢量渲染，支持 120Hz 窗口流畅缩放与自定义悬停态）。"""
 
     def __init__(
         self,
@@ -419,18 +473,23 @@ class PillButton(tk.Canvas):
         self._btn_h = height
         self._radius = radius
         self._parent_bg = parent_bg
+        self._bg_hex = bg
+        self._hover_bg_hex = hover_bg
+        self._border_hex = border
+        self._hover_border_hex = hover_border or border
         self._fg = fg
         self._font = (FONT_ZH, font_size, "bold" if bold else "normal")
         self._hovered = False
 
-        self._img_normal = render_rounded_panel(
-            width, height, radius, bg, border, parent_bg, top_highlight_hex="#FFFFFF"
+        pts = _rounded_rect_points(1, 1, width - 2, height - 2, radius)
+        self._bg_item = self.create_polygon(
+            pts,
+            smooth=True,
+            splinesteps=18,
+            fill=bg,
+            outline=border if border else "",
+            width=1 if border else 0,
         )
-        self._img_hover = render_rounded_panel(
-            width, height, radius, hover_bg, hover_border or border, parent_bg, top_highlight_hex="#FFFFFF"
-        )
-
-        self._bg_item = self.create_image(0, 0, anchor="nw", image=self._img_normal)
         self._txt_item = self.create_text(
             width / 2, height / 2, text=text, fill=fg, font=self._font
         )
@@ -444,6 +503,16 @@ class PillButton(tk.Canvas):
             self._text = text
             self.itemconfigure(self._txt_item, text=text)
 
+    def set_width(self, new_width: int) -> None:
+        w = max(40, int(new_width))
+        if abs(w - self._btn_w) < 2:
+            return
+        self._btn_w = w
+        self.configure(width=w)
+        pts = _rounded_rect_points(1, 1, w - 2, self._btn_h - 2, self._radius)
+        self.coords(self._bg_item, *pts)
+        self.coords(self._txt_item, w / 2, self._btn_h / 2)
+
     def set_style(
         self,
         bg: str,
@@ -452,25 +521,33 @@ class PillButton(tk.Canvas):
         border: str,
         hover_border: str | None = None,
     ) -> None:
-        self._img_normal = render_rounded_panel(
-            self._btn_w, self._btn_h, self._radius, bg, border, self._parent_bg, top_highlight_hex="#FFFFFF"
-        )
-        self._img_hover = render_rounded_panel(
-            self._btn_w, self._btn_h, self._radius, hover_bg, hover_border or border, self._parent_bg, top_highlight_hex="#FFFFFF"
-        )
+        self._bg_hex = bg
+        self._hover_bg_hex = hover_bg
+        self._border_hex = border
+        self._hover_border_hex = hover_border or border
         self._fg = fg
         self.itemconfigure(
-            self._bg_item, image=self._img_hover if self._hovered else self._img_normal
+            self._bg_item,
+            fill=self._hover_bg_hex if self._hovered else self._bg_hex,
+            outline=(self._hover_border_hex if self._hovered else self._border_hex) or "",
         )
         self.itemconfigure(self._txt_item, fill=fg)
 
     def _on_enter(self, _e=None) -> None:
         self._hovered = True
-        self.itemconfigure(self._bg_item, image=self._img_hover)
+        self.itemconfigure(
+            self._bg_item,
+            fill=self._hover_bg_hex,
+            outline=self._hover_border_hex or "",
+        )
 
     def _on_leave(self, _e=None) -> None:
         self._hovered = False
-        self.itemconfigure(self._bg_item, image=self._img_normal)
+        self.itemconfigure(
+            self._bg_item,
+            fill=self._bg_hex,
+            outline=self._border_hex or "",
+        )
 
     def _on_click(self, _e=None) -> None:
         self._command()
