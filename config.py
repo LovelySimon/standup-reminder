@@ -1,9 +1,10 @@
-"""配置管理、每日统计持久化与 Windows 开机自启。"""
+"""配置管理、每日统计持久化与跨平台开机自启（Windows 注册表 / macOS LaunchAgent）。"""
 
 from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -11,11 +12,18 @@ from pathlib import Path
 from typing import Any
 
 from logger import get_logger
+from platform_support import IS_MACOS, IS_WINDOWS
 
 log = get_logger("config")
 
 APP_NAME = "StandUpReminder"
 APP_TITLE = "久坐提醒助手"
+MACOS_LAUNCH_AGENT_LABEL = "com.standupreminder.app"
+
+AUTOSTART_TITLE = "登录时自动启动" if IS_MACOS else "Windows 开机自启动"
+AUTOSTART_SUBTITLE = (
+    "随系统登录启动并静默驻留菜单栏" if IS_MACOS else "随系统启动并静默驻留右下角托盘"
+)
 
 DEFAULT_IGNORED_MUSIC_PROCESSES = [
     "cloudmusic.exe",
@@ -27,6 +35,21 @@ DEFAULT_IGNORED_MUSIC_PROCESSES = [
     "musicbee.exe",
     "applemusic.exe",
     "aimp.exe",
+    # macOS 常见纯音乐播放器（bundle id 与应用名）
+    "com.apple.music",
+    "com.apple.itunes",
+    "com.spotify.client",
+    "com.netease.163music",
+    "com.tencent.qqmusicmac",
+    "com.kugou.mac",
+    "com.kuwo.kuwomac",
+    "music",
+    "itunes",
+    "spotify",
+    "网易云音乐",
+    "qq音乐",
+    "酷狗音乐",
+    "酷我音乐",
 ]
 
 DEFAULT_VIDEO_PROCESSES = [
@@ -61,6 +84,46 @@ DEFAULT_VIDEO_PROCESSES = [
     "dingtalk.exe",
     "feishu.exe",
     "wechat.exe",
+    # macOS 常见视频/会议/浏览器应用（bundle id）
+    "com.google.chrome",
+    "com.apple.safari",
+    "com.apple.webkit",
+    "com.microsoft.edgemac",
+    "org.mozilla.firefox",
+    "com.brave.browser",
+    "com.operasoftware.opera",
+    "com.vivaldi.vivaldi",
+    "company.thebrowser.browser",
+    "org.videolan.vlc",
+    "com.colliderli.iina",
+    "io.mpv",
+    "com.apple.quicktimeplayerx",
+    "com.tencent.xinwechat",
+    "us.zoom.xos",
+    # macOS 应用显示名
+    "google chrome",
+    "safari",
+    "microsoft edge",
+    "firefox",
+    "brave browser",
+    "opera",
+    "vivaldi",
+    "arc",
+    "bilibili",
+    "vlc",
+    "iina",
+    "mpv",
+    "quicktime player",
+    "zoom.us",
+    "wechat",
+    "微信",
+    "飞书",
+    "腾讯会议",
+    "腾讯视频",
+    "爱奇艺",
+    "优酷",
+    "芒果tv",
+    "抖音",
 ]
 
 DEFAULT_VIDEO_TITLE_KEYWORDS = [
@@ -154,8 +217,19 @@ class DailyStats:
 
 
 def get_default_data_dir() -> Path:
-    """源码运行时使用项目内 data/；打包为 .exe 安装后使用 %LOCALAPPDATA%\\StandUpReminder\\，避免安装目录只读或临时目录丢失。"""
+    """返回数据目录。
+
+    - 可通过 STANDUP_REMINDER_DATA_DIR 显式覆盖（便于测试与便携运行）
+    - 源码运行时使用项目内 data/
+    - 打包后 Windows 使用 %LOCALAPPDATA%\\StandUpReminder\\，macOS 使用
+      ~/Library/Application Support/StandUpReminder/
+    """
+    override = os.environ.get("STANDUP_REMINDER_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
     if getattr(sys, "frozen", False):
+        if IS_MACOS:
+            return Path.home() / "Library" / "Application Support" / APP_NAME
         local_app_data = os.environ.get("LOCALAPPDATA")
         base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
         return base / APP_NAME
@@ -238,8 +312,91 @@ def _get_autostart_command() -> str:
     return f'"{launcher}" "{main_script}" --minimized'
 
 
+def _get_macos_autostart_arguments() -> list[str]:
+    # 注意不要 resolve()：venv 的 python 通常是指向基础解释器的符号链接，
+    # 解析后会丢失 pyvenv.cfg 导致登录启动时找不到 PyObjC/Pillow。
+    python_executable = str(Path(sys.executable).absolute())
+    if getattr(sys, "frozen", False):
+        return [python_executable, "--minimized"]
+    main_script = Path(__file__).resolve().parent / "main.py"
+    return [python_executable, str(main_script), "--minimized"]
+
+
+def _macos_launch_agent_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{MACOS_LAUNCH_AGENT_LABEL}.plist"
+
+
+def build_macos_autostart_plist(program_arguments: list[str]) -> bytes:
+    """生成登录时启动应用的 LaunchAgent plist 内容。"""
+    payload: dict[str, Any] = {
+        "Label": MACOS_LAUNCH_AGENT_LABEL,
+        "ProgramArguments": list(program_arguments),
+        "RunAtLoad": True,
+        "LimitLoadToSessionType": "Aqua",
+    }
+    if not getattr(sys, "frozen", False):
+        payload["WorkingDirectory"] = str(Path(__file__).resolve().parent)
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
+def write_macos_autostart(
+    enabled: bool,
+    plist_path: Path | None = None,
+    program_arguments: list[str] | None = None,
+) -> bool:
+    """写入或删除 LaunchAgent plist（首次登录由 launchd 自动加载）。"""
+    path = plist_path or _macos_launch_agent_path()
+    try:
+        if enabled:
+            args = program_arguments or _get_macos_autostart_arguments()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_name(f".{path.name}.tmp")
+            tmp_path.write_bytes(build_macos_autostart_plist(args))
+            tmp_path.replace(path)
+        else:
+            path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        log.exception("设置 macOS 登录自启动失败 (path=%s, enabled=%s)", path, enabled)
+        return False
+
+
+def is_macos_autostart_configured(
+    plist_path: Path | None = None,
+    program_arguments: list[str] | None = None,
+    check_executable: bool = False,
+) -> bool:
+    path = plist_path or _macos_launch_agent_path()
+    if not path.exists():
+        return False
+    try:
+        payload = plistlib.loads(path.read_bytes())
+        if not isinstance(payload, dict) or payload.get("Label") != MACOS_LAUNCH_AGENT_LABEL:
+            return False
+        if payload.get("RunAtLoad") is not True:
+            return False
+        actual_args = payload.get("ProgramArguments")
+        if not isinstance(actual_args, list) or not actual_args:
+            return False
+        expected_args = (
+            list(program_arguments)
+            if program_arguments is not None
+            else _get_macos_autostart_arguments()
+        )
+        if actual_args != expected_args:
+            return False
+        if check_executable and not Path(expected_args[0]).exists():
+            return False
+        return True
+    except Exception:
+        log.exception("读取 macOS 登录自启动配置失败: %s", path)
+        return False
+
+
 def is_autostart_enabled() -> bool:
-    if sys.platform != "win32":
+    if IS_MACOS:
+        return is_macos_autostart_configured(check_executable=True)
+    if not IS_WINDOWS:
         return False
     try:
         import winreg
@@ -257,7 +414,9 @@ def is_autostart_enabled() -> bool:
 
 
 def set_autostart(enabled: bool) -> bool:
-    if sys.platform != "win32":
+    if IS_MACOS:
+        return write_macos_autostart(enabled)
+    if not IS_WINDOWS:
         return False
     try:
         import winreg

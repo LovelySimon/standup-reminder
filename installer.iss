@@ -1,7 +1,7 @@
 ﻿#define MyAppName "久坐提醒助手"
 #define MyAppEnName "StandUpReminder"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "StandUp Reminder"
 #define MyAppExeName "StandUpReminder.exe"

@@ -10,3 +10,5 @@ local.properties
 *.key
 *.pem
 *.pfx
+.venv/
+.DS_Store

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import threading
 import time
@@ -21,11 +20,8 @@ from config import (
 from dashboard import DashboardWindow
 from logger import LogManager, get_logger
 from overlay import FullScreenOverlayManager
-from tracker import ActivityKind, SitTracker, TrackerEvent, TrackerMode, format_mmss
-from tray import SystemTrayIcon
-from updater import ReleaseInfo, check_for_update, download_installer, launch_installer
-from version import APP_VERSION, RELEASES_PAGE_URL
-from win_monitor import (
+from platform_support import IS_MACOS, PLATFORM_NAME, open_path
+from system_monitor import (
     MonitorSnapshot,
     SystemActivityMonitor,
     enable_high_dpi,
@@ -34,6 +30,10 @@ from win_monitor import (
     play_alert_chime,
     play_complete_chime,
 )
+from system_tray import SystemTrayIcon
+from tracker import ActivityKind, SitTracker, TrackerEvent, TrackerMode, format_mmss
+from updater import ReleaseInfo, check_for_update, download_installer, launch_installer
+from version import APP_VERSION, RELEASES_PAGE_URL
 
 log = get_logger("app")
 
@@ -47,6 +47,7 @@ class StandUpApp:
         sit_override: int | None = None,
         log_manager: LogManager | None = None,
     ) -> None:
+        self._start_minimized = start_minimized
         self.store = ConfigStore()
         self.config = self.store.load_config()
         if sit_override is not None and sit_override > 0:
@@ -70,10 +71,16 @@ class StandUpApp:
         if start_minimized:
             self.root.withdraw()
 
-        from ui_kit import save_brand_ico
+        if IS_MACOS:
+            from ui_kit import save_brand_png
 
-        icon_path = self.store.base_dir / "tray_icon.ico"
-        save_brand_ico(icon_path)
+            icon_path = self.store.base_dir / "tray_icon.png"
+            save_brand_png(icon_path, size=128)
+        else:
+            from ui_kit import save_brand_ico
+
+            icon_path = self.store.base_dir / "tray_icon.ico"
+            save_brand_ico(icon_path)
 
         self.dashboard = DashboardWindow(
             root=self.root,
@@ -91,6 +98,12 @@ class StandUpApp:
             on_quit=self.quit,
             icon_path=icon_path,
         )
+        if IS_MACOS:
+            try:
+                # 点击 Dock 图标时重新显示被隐藏到菜单栏的主控面板
+                self.root.createcommand("tk::mac::ReopenApplication", self._open_dashboard)
+            except tk.TclError:
+                log.exception("注册 macOS Dock 重开事件处理失败")
 
         self.overlay = FullScreenOverlayManager(
             root=self.root,
@@ -247,10 +260,16 @@ class StandUpApp:
 
     def _finish_update_and_launch(self, installer_path: Path) -> None:
         self._downloading_update = False
-        self.dashboard.set_update_banner_message("下载并校验完成，正在启动安装向导...", "启动中")
+        if IS_MACOS:
+            self.dashboard.set_update_banner_message(
+                "下载并校验完成，已打开更新包，请按系统提示完成安装", "已打开"
+            )
+        else:
+            self.dashboard.set_update_banner_message("下载并校验完成，正在启动安装向导...", "启动中")
         try:
             launch_installer(installer_path)
-            self.root.after(400, self.quit)
+            if not IS_MACOS:
+                self.root.after(400, self.quit)
         except Exception as exc:
             log.exception("启动安装程序失败: %s", installer_path)
             self.dashboard.set_update_banner_message(f"启动安装程序失败：{exc}", "重试下载")
@@ -258,7 +277,7 @@ class StandUpApp:
     def _open_log_dir(self) -> None:
         try:
             self.log_manager.log_dir.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(self.log_manager.log_dir))
+            open_path(self.log_manager.log_dir)
         except Exception:
             log.exception("打开日志目录失败: %s", self.log_manager.log_dir)
 
@@ -269,10 +288,15 @@ class StandUpApp:
                 self._tray_hint_shown = True
                 self.tray.show_balloon(
                     APP_TITLE,
-                    "已最小化到右下角系统托盘继续监控，点击托盘图标可随时重新打开。",
+                    "已最小化到菜单栏继续监控，点击菜单栏图标可随时重新打开。"
+                    if IS_MACOS
+                    else "已最小化到右下角系统托盘继续监控，点击托盘图标可随时重新打开。",
                 )
         else:
-            log.warning("系统托盘当前不可用，改为最小化到任务栏以防窗口丢失")
+            log.warning(
+                "系统托盘当前不可用，改为最小化到%s以防窗口丢失",
+                "程序坞" if IS_MACOS else "任务栏",
+            )
             self.root.iconify()
 
     def _on_save_config(self, new_cfg: AppConfig, autostart: bool) -> None:
@@ -296,9 +320,9 @@ class StandUpApp:
 
     def _toggle_autostart_from_tray(self) -> None:
         new_state = not is_autostart_enabled()
-        set_autostart(new_state)
-        self.dashboard.sync_autostart_checkbox(new_state)
-        log.info("通过托盘切换开机自启动: %s", new_state)
+        if set_autostart(new_state):
+            self.dashboard.sync_autostart_checkbox(new_state)
+            log.info("通过托盘切换开机自启动: %s", new_state)
 
     def _trigger_alert_now(self) -> None:
         log.info("手动触发大屏久坐提醒预览")
@@ -476,8 +500,9 @@ class StandUpApp:
     def run(self, test_alert_immediately: bool = False) -> None:
         monitors = get_monitors()
         log.info(
-            "久坐提醒助手 v%s 已启动 | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | 日志目录=%s (上限 %dMB / %d天)",
+            "久坐提醒助手 v%s 已启动 | 平台=%s | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | 日志目录=%s (上限 %dMB / %d天)",
             APP_VERSION,
+            PLATFORM_NAME,
             len(monitors),
             self.config.sit_limit_minutes,
             self.config.stand_countdown_minutes,
@@ -488,6 +513,9 @@ class StandUpApp:
         self.tray.start()
         self._sampler_thread.start()
         self._last_tick_time = time.monotonic()
+        if not self._start_minimized:
+            self.dashboard.show()
+            self._refresh_ui(force_dashboard=True)
         self._refresh_ui()
         if test_alert_immediately:
             self.root.after(300, self._trigger_alert_now)
@@ -528,8 +556,8 @@ class StandUpApp:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Windows 后台久坐提醒与站立倒计时助手")
-    parser.add_argument("--minimized", action="store_true", help="启动后直接隐藏到系统托盘")
+    parser = argparse.ArgumentParser(description=f"{PLATFORM_NAME} 后台久坐提醒与站立倒计时助手")
+    parser.add_argument("--minimized", action="store_true", help="启动后直接隐藏到系统托盘/菜单栏")
     parser.add_argument("--test-alert", action="store_true", help="启动后立即预览大屏提醒")
     parser.add_argument("--sit-minutes", type=int, default=None, help="临时指定久坐提醒分钟数")
     return parser.parse_args(argv)

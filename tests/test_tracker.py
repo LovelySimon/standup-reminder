@@ -1,4 +1,4 @@
-"""久坐提醒助手核心状态机、持久化与 Windows 监控接口测试。"""
+"""久坐提醒助手核心状态机、持久化与系统监控接口测试。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 from config import AppConfig, ConfigStore, DailyStats
 from tracker import ActivityKind, SitTracker, TrackerEvent, TrackerMode, format_duration_zh, format_mmss
-from win_monitor import MonitorSnapshot, SystemActivityMonitor, get_monitors
+from system_monitor import MonitorSnapshot, SystemActivityMonitor, get_monitors
 
 
 class TestSitTracker(unittest.TestCase):
@@ -189,7 +189,7 @@ class TestSitTracker(unittest.TestCase):
             self.assertEqual(loaded_stats.completed_breaks, 2)
             self.assertAlmostEqual(loaded_stats.video_seconds, 600.0)
 
-    def test_formatters_and_live_windows_probe(self) -> None:
+    def test_formatters_and_live_system_probe(self) -> None:
         self.assertEqual(format_mmss(125), "02:05")
         self.assertEqual(format_duration_zh(45), "45 秒")
         self.assertEqual(format_duration_zh(2400), "40 分钟")

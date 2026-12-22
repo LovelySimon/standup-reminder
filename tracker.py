@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from config import AppConfig, DailyStats
-from win_monitor import MonitorSnapshot
+from system_monitor import MonitorSnapshot
 
 
 class TrackerMode(str, Enum):

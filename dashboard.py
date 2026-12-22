@@ -9,8 +9,17 @@ import tkinter as tk
 from pathlib import Path
 from typing import Callable
 
-from config import APP_TITLE, AppConfig, DailyStats, is_autostart_enabled
+from config import (
+    APP_TITLE,
+    AUTOSTART_SUBTITLE,
+    AUTOSTART_TITLE,
+    AppConfig,
+    DailyStats,
+    is_autostart_enabled,
+)
 from logger import format_bytes
+from mac_ui import activate_macos_app
+from platform_support import IS_MACOS
 from tracker import ActivityKind, TrackerMode, TrackerViewState, format_duration_zh, format_mmss
 from ui_kit import (
     FONT_DISPLAY,
@@ -260,7 +269,7 @@ class DashboardWindow:
             PALETTE["text_secondary"], font_size=9,
         )
         self._btn_tray = self._make_button(
-            "hdr_tray", "最小化托盘", self.on_minimize_to_tray,
+            "hdr_tray", "隐藏到菜单栏" if IS_MACOS else "最小化托盘", self.on_minimize_to_tray,
             PALETTE["bg_surface"], PALETTE["bg_elevated"], PALETTE["border"], PALETTE["border_light"],
             PALETTE["text_secondary"], font_size=9,
         )
@@ -455,7 +464,7 @@ class DashboardWindow:
             ("multi_mon", "多显示器同步提醒", "连接多块屏幕时在所有屏幕同步显示"),
             ("pause_cheat", "防偷懒暂停倒计时", "站立倒计时期间提前回座动键鼠则暂停"),
             ("auto_update", "启动自动检查更新", "每次启动后静默检查 GitHub 最新版本"),
-            ("autostart", "Windows 开机自启动", "随系统启动并静默驻留右下角托盘"),
+            ("autostart", AUTOSTART_TITLE, AUTOSTART_SUBTITLE),
         ]
         for idx, (key, t_str, s_str) in enumerate(prefs_meta):
             tid = c.create_text(0, 0, anchor="w", text=t_str, fill=PALETTE["text_primary"], font=(FONT_ZH, 9, "bold"))
@@ -665,7 +674,7 @@ class DashboardWindow:
         rx = w - pad
         for it, bw in (
             (self._btn_quit, 56),
-            (self._btn_tray, 88),
+            (self._btn_tray, 100 if IS_MACOS else 88),
             (self._btn_logs, 76),
             (self._btn_check, 76),
         ):
@@ -1089,7 +1098,7 @@ class DashboardWindow:
     def show_update_banner(self, release: ReleaseInfo) -> None:
         size_hint = f" ({format_bytes(release.asset_size)})" if release.asset_size > 0 else ""
         self._banner_msg = (
-            f"✦ 发现新版本 {release.tag_name}{size_hint}（当前 v{APP_VERSION}），可一键下载覆盖升级"
+            f"✦ 发现新版本 {release.tag_name}{size_hint}（当前 v{APP_VERSION}），可下载并校验安装"
         )
         self._banner_btn_text = "一键下载安装"
         self.canvas.itemconfigure(self._id_banner_txt, text=self._banner_msg)
@@ -1102,9 +1111,9 @@ class DashboardWindow:
     def set_update_download_progress(self, downloaded: int, total: int) -> None:
         if total > 0:
             pct = min(100, int(downloaded * 100 / total))
-            msg = f"✦ 正在下载更新安装包 ... {pct}% ({format_bytes(downloaded)} / {format_bytes(total)})"
+            msg = f"✦ 正在下载更新包 ... {pct}% ({format_bytes(downloaded)} / {format_bytes(total)})"
         else:
-            msg = f"✦ 正在下载更新安装包 ... {format_bytes(downloaded)}"
+            msg = f"✦ 正在下载更新包 ... {format_bytes(downloaded)}"
         self.canvas.itemconfigure(self._id_banner_txt, text=msg)
         self.canvas.itemconfigure(self._btn_upd_install.text_id, text="下载中...")
 
@@ -1122,6 +1131,8 @@ class DashboardWindow:
         self._show_toast(text, PALETTE["rose_text"] if is_error else PALETTE["sky_text"], 3500)
 
     def show(self) -> None:
+        if IS_MACOS:
+            activate_macos_app()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()

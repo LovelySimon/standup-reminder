@@ -58,7 +58,7 @@ class TestUpdater(unittest.TestCase):
                 },
             ],
         }
-        rel = parse_release_payload(payload)
+        rel = parse_release_payload(payload, platform_key="windows")
         self.assertEqual(rel.version, "1.2.0")
         self.assertEqual(rel.asset_name, "StandUpReminder_Setup_v1.2.0.exe")
         self.assertEqual(rel.expected_sha256, digest_hex)
@@ -77,8 +77,97 @@ class TestUpdater(unittest.TestCase):
                 }
             ],
         }
-        rel = parse_release_payload(payload)
+        rel = parse_release_payload(payload, platform_key="windows")
         self.assertEqual(rel.expected_sha256, body_hash)
+
+    def test_parse_release_payload_selects_macos_dmg_before_zip(self) -> None:
+        digest_hex = "b" * 64
+        payload = {
+            "tag_name": "v1.2.0",
+            "html_url": "https://example.com/release",
+            "assets": [
+                {
+                    "name": "StandUpReminder_Setup_v1.2.0.exe",
+                    "browser_download_url": "https://example.com/setup.exe",
+                    "size": 100,
+                },
+                {
+                    "name": "StandUpReminder-v1.2.0-macOS-arm64.zip",
+                    "browser_download_url": "https://example.com/app.zip",
+                    "size": 200,
+                },
+                {
+                    "name": "StandUpReminder-v1.2.0-macOS-arm64.dmg",
+                    "browser_download_url": "https://example.com/app.dmg",
+                    "size": 300,
+                    "digest": f"sha256:{digest_hex}",
+                },
+            ],
+        }
+        rel = parse_release_payload(payload, platform_key="macos", arch="arm64")
+        self.assertEqual(rel.asset_name, "StandUpReminder-v1.2.0-macOS-arm64.dmg")
+        self.assertEqual(rel.download_url, "https://example.com/app.dmg")
+        self.assertEqual(rel.asset_size, 300)
+        self.assertEqual(rel.expected_sha256, digest_hex)
+
+    def test_parse_release_payload_returns_empty_when_platform_asset_missing(self) -> None:
+        payload = {
+            "tag_name": "v1.2.0",
+            "html_url": "https://example.com/release",
+            "assets": [
+                {
+                    "name": "StandUpReminder_Setup_v1.2.0.exe",
+                    "browser_download_url": "https://example.com/setup.exe",
+                    "size": 100,
+                }
+            ],
+        }
+        rel = parse_release_payload(payload, platform_key="macos")
+        self.assertEqual(rel.asset_name, "")
+        self.assertEqual(rel.download_url, "")
+
+    def test_parse_release_payload_pairs_body_sha256_with_selected_asset(self) -> None:
+        windows_hash = "1" * 64
+        macos_hash = "2" * 64
+        payload = {
+            "tag_name": "v1.2.0",
+            "html_url": "https://example.com/release",
+            "body": (
+                "- StandUpReminder_Setup_v1.2.0.exe\n"
+                f"  SHA-256: {windows_hash}\n"
+                "- StandUpReminder-v1.2.0-macOS-arm64.dmg\n"
+                f"  SHA-256: {macos_hash}\n"
+            ),
+            "assets": [
+                {
+                    "name": "StandUpReminder_Setup_v1.2.0.exe",
+                    "browser_download_url": "https://example.com/setup.exe",
+                    "size": 100,
+                },
+                {
+                    "name": "StandUpReminder-v1.2.0-macOS-arm64.dmg",
+                    "browser_download_url": "https://example.com/StandUpReminder-v1.2.0-macOS-arm64.dmg",
+                    "size": 200,
+                },
+            ],
+        }
+        win_rel = parse_release_payload(payload, platform_key="windows")
+        mac_rel = parse_release_payload(payload, platform_key="macos", arch="arm64")
+        self.assertEqual(win_rel.expected_sha256, windows_hash)
+        self.assertEqual(mac_rel.expected_sha256, macos_hash)
+
+        payload["body"] = f"SHA-256: {windows_hash}\nSHA-256: {macos_hash}\n"
+        ambiguous = parse_release_payload(payload, platform_key="macos", arch="arm64")
+        self.assertEqual(ambiguous.expected_sha256, "")
+
+        # 目标文件名单独一行、下一行是另一个安装包及其哈希时，不能误用对方的哈希
+        payload["body"] = (
+            "StandUpReminder-v1.2.0-macOS-arm64.dmg\n"
+            f"StandUpReminder_Setup_v1.2.0.exe  SHA-256: {windows_hash}\n"
+            f"- StandUpReminder-v1.2.0-macOS-arm64.zip  SHA-256: {macos_hash}\n"
+        )
+        mismatched_neighbor = parse_release_payload(payload, platform_key="macos", arch="arm64")
+        self.assertEqual(mismatched_neighbor.expected_sha256, "")
 
     def test_download_installer_and_sha256_verification(self) -> None:
         sample_bytes = b"MZ-FAKE-SETUP-BINARY-" * 2048
@@ -173,6 +262,7 @@ class TestUpdater(unittest.TestCase):
                     api_url=f"http://127.0.0.1:{port}/api_403",
                     releases_page_url=f"http://127.0.0.1:{port}/releases/latest",
                     timeout=5.0,
+                    platform_key="windows",
                 )
                 self.assertTrue(res.ok)
                 self.assertTrue(res.has_update)

@@ -1,4 +1,4 @@
-"""高精渲染引擎与自定义现代桌面控件库（基于 Pillow 3x 超采样抗锯齿 + Windows 深色标题栏）。"""
+"""高精渲染引擎与自定义现代桌面控件库（基于 Pillow 3x 超采样抗锯齿 + 跨平台深色标题栏）。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ import ctypes
 import gc
 import math
 import tkinter as tk
-from ctypes import wintypes
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
+
+from platform_support import IS_MACOS, IS_WINDOWS
 
 # =============================================================================
 # 视觉主题：Warm Obsidian & Bioluminescent Sanctuary（暖黑曜石 · 静谧节律风）
@@ -41,9 +42,14 @@ PALETTE = {
     "rose_text": "#FDA4AF",
 }
 
-FONT_ZH = "Microsoft YaHei UI"
-FONT_DISPLAY = "Bahnschrift"
-FONT_MONO = "Cascadia Mono"
+if IS_MACOS:
+    FONT_ZH = "PingFang SC"
+    FONT_DISPLAY = "Avenir Next"
+    FONT_MONO = "Menlo"
+else:
+    FONT_ZH = "Microsoft YaHei UI"
+    FONT_DISPLAY = "Bahnschrift"
+    FONT_MONO = "Cascadia Mono"
 
 
 def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
@@ -52,9 +58,13 @@ def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
 
 
 def trim_process_memory() -> None:
-    """回收 Python 临时对象并提示 Windows 释放已闲置的物理内存页（适合隐藏到托盘或关闭全屏覆盖层后调用）。"""
+    """回收 Python 临时对象；Windows 下同时提示系统释放已闲置的物理内存页。"""
     try:
         gc.collect()
+        if not IS_WINDOWS:
+            return
+        from ctypes import wintypes
+
         k32 = ctypes.windll.kernel32
         k32.GetCurrentProcess.restype = wintypes.HANDLE
         k32.SetProcessWorkingSetSize.argtypes = [
@@ -72,6 +82,8 @@ def trim_process_memory() -> None:
 
 def set_app_user_model_id(app_id: str = "StandUpReminder.Desktop.App.1") -> None:
     """设置 Windows AppUserModelID，确保任务栏与系统通知独立使用本应用图标而不与 python.exe 混淆。"""
+    if not IS_WINDOWS:
+        return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
     except Exception:
@@ -79,13 +91,28 @@ def set_app_user_model_id(app_id: str = "StandUpReminder.Desktop.App.1") -> None
 
 
 def apply_window_icons(window: tk.Misc, icon_path) -> None:
-    """通过 Win32 WM_SETICON 同时设置小图标(窗口标题栏)和大图标(下方任务栏)，确保高 DPI 清晰统一。"""
-    try:
-        from pathlib import Path
+    """设置窗口/Dock 图标：macOS 用 PNG + iconphoto，Windows 用 Win32 WM_SETICON 设置大小图标。"""
+    from pathlib import Path
 
-        path = Path(icon_path)
-        if not path.exists():
-            return
+    path = Path(icon_path)
+    if not path.exists():
+        return
+    if IS_MACOS:
+        try:
+            image = tk.PhotoImage(file=str(path))
+            window.iconphoto(True, image)
+            window._window_icon = image
+            from mac_ui import set_macos_app_icon
+
+            set_macos_app_icon(path)
+        except Exception:
+            pass
+        return
+    if not IS_WINDOWS:
+        return
+    try:
+        from ctypes import wintypes
+
         try:
             window.iconbitmap(str(path))
         except Exception:
@@ -134,8 +161,19 @@ def apply_window_icons(window: tk.Misc, icon_path) -> None:
 
 
 def apply_dark_titlebar(window: tk.Misc) -> None:
-    """启用 Windows 10/11 原生沉浸式深色标题栏，彻底消除白色窗口顶栏割裂感。"""
+    """启用原生深色标题栏（Windows 10/11 DWM；macOS 使用 Tk 的 dark appearance）。"""
+    if IS_MACOS:
+        try:
+            window.update_idletasks()
+            window.tk.call("::tk::unsupported::MacWindowStyle", "appearance", window._w, "dark")
+        except Exception:
+            pass
+        return
+    if not IS_WINDOWS:
+        return
     try:
+        from ctypes import wintypes
+
         window.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         if not hwnd:
@@ -270,6 +308,19 @@ def save_brand_ico(ico_path) -> bool:
             append_images=frames[:-1],
             sizes=[(sz, sz) for sz in sizes],
         )
+        return True
+    except Exception:
+        return False
+
+
+def save_brand_png(png_path, size: int = 128) -> bool:
+    """生成 macOS 菜单栏 / Dock 使用的 PNG 品牌图标。"""
+    try:
+        from pathlib import Path
+
+        path = Path(png_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        render_brand_icon_image(size).save(path, format="PNG")
         return True
     except Exception:
         return False

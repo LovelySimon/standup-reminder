@@ -8,6 +8,8 @@ from typing import Callable
 
 from PIL import Image, ImageDraw, ImageTk
 
+from mac_ui import activate_macos_app, configure_overlay_window
+from platform_support import IS_MACOS, tk_geometry
 from tracker import TrackerViewState, format_duration_zh, format_mmss
 from ui_kit import (
     FONT_DISPLAY,
@@ -18,7 +20,7 @@ from ui_kit import (
     render_chronograph_dial,
     trim_process_memory,
 )
-from win_monitor import MonitorRect, get_monitors
+from system_monitor import MonitorRect, get_monitors
 
 WELLNESS_TIPS = [
     ("伸展肩颈", "双手举过头顶深吸气拉伸 10 秒，轻柔绕肩放松斜方肌"),
@@ -171,14 +173,26 @@ class FullScreenOverlayManager:
         monitors: list[MonitorRect] = get_monitors()
         if not multi_monitor:
             monitors = monitors[:1]
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
 
         for idx, mon in enumerate(monitors):
             win = tk.Toplevel(self.root)
+            win.withdraw()
             win.overrideredirect(True)
             win.attributes("-topmost", True)
-            win.attributes("-alpha", 0.96)
+            # macOS 上 Tk 的 -alpha 与原生高 level 窗口组合会明显透出桌面，保持完全不透明更清晰
+            win.attributes("-alpha", 1.0 if IS_MACOS else 0.96)
             win.configure(bg="#0D0E12")
-            win.geometry(f"{mon.width}x{mon.height}+{mon.left}+{mon.top}")
+            title = f"StandUpReminderOverlay{idx}"
+            win.title(title)
+            if IS_MACOS:
+                win.geometry(
+                    tk_geometry(mon.left, mon.top, mon.width, mon.height, screen_w, screen_h)
+                )
+            else:
+                # Windows Tk 通过 "+-1920" 形式把负坐标原样交给窗口管理器
+                win.geometry(f"{mon.width}x{mon.height}+{mon.left}+{mon.top}")
 
             canvas = tk.Canvas(
                 win,
@@ -189,6 +203,11 @@ class FullScreenOverlayManager:
                 bd=0,
             )
             canvas.pack(fill="both", expand=True)
+            win.update_idletasks()
+            win.deiconify()
+            win.update_idletasks()
+            if IS_MACOS:
+                configure_overlay_window(win, title, mon, screen_h, make_key=False)
 
             self._windows.append(win)
             if idx == 0:
@@ -200,6 +219,15 @@ class FullScreenOverlayManager:
                 self._secondary_canvases.append((canvas, mon.width, mon.height))
 
         if self._primary_win:
+            if IS_MACOS:
+                activate_macos_app()
+                configure_overlay_window(
+                    self._primary_win,
+                    "StandUpReminderOverlay0",
+                    monitors[0],
+                    screen_h,
+                    make_key=True,
+                )
             self._primary_win.lift()
             self._primary_win.focus_force()
 
