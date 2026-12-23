@@ -273,6 +273,68 @@ class TestUpdater(unittest.TestCase):
             finally:
                 httpd.shutdown()
 
+    def test_web_redirect_selects_macos_asset_and_matching_hash(self) -> None:
+        from unittest import mock
+
+        import updater
+
+        windows_hash = "1" * 64
+        macos_hash = "2" * 64
+        final_url = "https://github.com/LovelySimon/standup-reminder/releases/tag/v1.9.0"
+        page_html = (
+            f"StandUpReminder_Setup_v1.9.0.exe SHA-256: {windows_hash}\n"
+            f"StandUpReminder-v1.9.0-macOS-arm64.dmg SHA-256: {macos_hash}\n"
+        ).encode("utf-8")
+        assets_html = (
+            '<a href="/LovelySimon/standup-reminder/releases/download/v1.9.0/'
+            'StandUpReminder_Setup_v1.9.0.exe">exe</a>'
+            '<a href="/LovelySimon/standup-reminder/releases/download/v1.9.0/'
+            'StandUpReminder-v1.9.0-macOS-arm64.dmg">dmg</a>'
+        ).encode("utf-8")
+
+        class _Response:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._body
+
+            def geturl(self) -> str:
+                return final_url
+
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", str(req))
+            if "expanded_assets" in url:
+                return _Response(assets_html)
+            if url.endswith("/releases/latest"):
+                return _Response(page_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        with mock.patch.object(updater.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = updater.check_for_update(
+                current_version="1.2.0",
+                api_url="http://127.0.0.1:1/api",
+                releases_page_url="https://github.com/LovelySimon/standup-reminder/releases/latest",
+                platform_key="macos",
+                arch="arm64",
+            )
+        self.assertTrue(res.ok)
+        self.assertTrue(res.has_update)
+        self.assertIsNotNone(res.release)
+        self.assertEqual(res.release.asset_name, "StandUpReminder-v1.9.0-macOS-arm64.dmg")
+        self.assertEqual(
+            res.release.download_url,
+            "https://github.com/LovelySimon/standup-reminder/releases/download/v1.9.0/"
+            "StandUpReminder-v1.9.0-macOS-arm64.dmg",
+        )
+        self.assertEqual(res.release.expected_sha256, macos_hash)
+
 
 if __name__ == "__main__":
     unittest.main()

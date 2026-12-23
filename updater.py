@@ -175,6 +175,7 @@ def _check_via_web_redirect(
     # 从 expanded_assets 获取真实附件路径（同样无 API 限流），按当前平台/架构筛选
     download_url = ""
     asset_name = ""
+    assets: list[dict] = []
     expanded_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}"
     try:
         req_assets = urllib.request.Request(expanded_url, headers=headers)
@@ -196,7 +197,7 @@ def _check_via_web_redirect(
     except Exception as exc:
         log.warning("解析 expanded_assets 失败，回退默认安装包命名: %s", exc)
 
-    if not download_url:
+    if not download_url and not assets:
         fallback_name = default_release_asset_name(version, platform_key, arch)
         if fallback_name:
             asset_name = fallback_name
