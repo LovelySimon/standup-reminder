@@ -4,6 +4,10 @@
 
 > **立即下载安装（Windows 10 / 11 64 位，免装 Python）**：
 > 前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest) 下载 **`StandUpReminder_Setup_v1.0.0.exe`**，双击即可按中文向导一键安装使用！
+>
+> **macOS 版本（独立分支，Apple Silicon）**：
+> 前往 [macOS v1.2.0 发布页](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.2.0) 下载 **`StandUpReminder-v1.2.0-macOS-arm64.dmg`**（或 `.zip`），打开后把 `StandUpReminder.app` 拖入「应用程序」。
+> macOS 代码独立维护在 [`feat/macos-v1.2.0`](https://github.com/LovelySimon/standup-reminder/tree/feat/macos-v1.2.0) 分支，不覆盖 `main` 的 Windows 代码。
 
 ---
 
@@ -36,6 +40,28 @@
 2. 下载 **`StandUpReminder_Setup_v1.0.0.exe`**（约 14 MB）；
 3. 双击运行安装向导，可勾选创建桌面快捷方式与开机自动启动；
 4. 随时可在 Windows「设置 → 应用」或开始菜单标准卸载。
+
+---
+
+## macOS 版本（Apple Silicon）
+
+macOS 版代码位于独立分支 [`feat/macos-v1.2.0`](https://github.com/LovelySimon/standup-reminder/tree/feat/macos-v1.2.0)，当前 v1.2.0 构建面向 **macOS 12+ / Apple Silicon（arm64）**。`main` 分支继续专注 Windows 版本。
+
+1. 打开 [macOS v1.2.0 发布页](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.2.0)；
+2. 下载 `StandUpReminder-v1.2.0-macOS-arm64.dmg`（或 `StandUpReminder-v1.2.0-macOS-arm64.zip`）；
+3. 打开 DMG，把 `StandUpReminder.app` 拖入「应用程序」；
+4. 从「应用程序」或 Spotlight 启动，菜单栏会出现应用图标，主控面板可随时打开；
+5. 在应用「检测与偏好」中可开启「登录时自动启动」，应用会写入 `~/Library/LaunchAgents/com.standupreminder.app.plist`。
+
+macOS 版特性：
+
+- 原生菜单栏图标与菜单（打开面板、测试提醒、立即站立、暂停/恢复、重置、自启动、日志、更新、退出）；
+- CoreGraphics 键鼠空闲/锁屏/显示器休眠检测，CoreAudio 逐进程输出流检测（macOS 14.2+，旧系统自动回退）+ 全屏视频窗口检测；
+- 多显示器全屏提醒覆盖层（置顶到菜单栏之上并支持键盘快捷键）、原生深色标题栏、系统提示音、单实例保护；
+- 适配 v1.1.3 单画布响应式主控面板、3D 按钮、计时器放大与新图标；
+- 数据目录：`~/Library/Application Support/StandUpReminder`；日志：该目录下 `logs/standup.log`。
+
+已知限制与构建说明详见分支文档：[macOS 分支 README](https://github.com/LovelySimon/standup-reminder/blob/feat/macos-v1.2.0/README.md)。当前 DMG 为 ad-hoc 签名，首次从网络下载后可在 Finder 中右键应用选择「打开」；构建 Apple Silicon 与 Intel 双架构安装包时，请分别在对应架构机器上运行 `build_macos.sh`。
 
 ---
 
