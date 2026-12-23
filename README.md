@@ -1,10 +1,11 @@
 # 久坐提醒助手 (StandUp Reminder)
 
-一款轻量、优雅、真正懂「看视频也算久坐」的后台久坐监控与站立倒计时工具，现支持 **Windows 10/11** 与 **macOS 12+（Apple Silicon / Intel）**。
+一款轻量、优雅、真正懂「看视频也算久坐」的后台久坐监控与站立倒计时工具，现支持 **Windows 10/11** 与 **macOS 12+（Apple Silicon；Intel 可按源码说明自行构建）**。
 
-> **下载安装**：前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest)
-> - Windows：下载 **`StandUpReminder_Setup_v*.exe`**，双击按向导安装；
-> - macOS：下载 **`StandUpReminder-v*-macOS-*.dmg`**，打开后把应用拖入「应用程序」即可。
+> **下载安装（Windows 与 macOS 共用同一版本号与 Release 页面）**：
+> 前往 [v1.1.3 Releases 页面](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.1.3)
+> - Windows：下载 **`StandUpReminder_Setup_v1.1.3.exe`**，双击按向导安装；
+> - macOS：下载 **`StandUpReminder-v1.1.3-macOS-arm64.dmg`**（或 `.zip`），打开后把应用拖入「应用程序」即可。
 
 ---
 
@@ -37,17 +38,19 @@
 ## 下载与安装（普通用户推荐）
 
 ### Windows 10 / 11（64 位）
-1. 打开 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest)；
-2. 下载 `StandUpReminder_Setup_v*.exe`；
+1. 打开 [v1.1.3 Releases 页面](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.1.3)；
+2. 下载 `StandUpReminder_Setup_v1.1.3.exe`；
 3. 双击运行安装向导，可勾选创建桌面快捷方式与开机自动启动；
 4. 随时可在 Windows「设置 → 应用」或开始菜单标准卸载。
 
-### macOS 12+（Apple Silicon / Intel）
-1. 打开同一 Releases 页面，下载对应架构的 `StandUpReminder-v*-macOS-<arch>.dmg`（或 `.zip`）；
+### macOS 12+（Apple Silicon）
+1. 打开同一 [v1.1.3 Releases 页面](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.1.3)，下载 `StandUpReminder-v1.1.3-macOS-arm64.dmg`（或 `.zip`）；
 2. 打开 DMG，把 `StandUpReminder.app` 拖入「应用程序」；
 3. 从「应用程序」或 Spotlight 启动，菜单栏会出现应用图标，主控面板可随时打开；
 4. 如需登录时自动启动，在应用「检测与偏好」中打开「登录时自动启动」，应用会写入 `~/Library/LaunchAgents/com.standupreminder.app.plist`；
 5. 如果使用 Bartender / Ice / Hidden Bar 等菜单栏管理工具，请在对应工具中允许或显示 `StandUpReminder` 的状态项。
+
+> 当前官方发布包为 Apple Silicon（arm64）构建；Intel 机器请参考本文「一键构建 macOS 应用」在对应架构机器上自行构建。
 
 > macOS 版不申请系统通知权限：更新检测结果和最小化提示会写入运行日志，并显示在菜单栏图标悬停提示与主控面板中。
 
@@ -58,7 +61,7 @@
 ## 从源码运行（开发者）
 
 ### 环境要求
-- Windows 10 / 11 (64-bit) 或 macOS 12+
+- Windows 10 / 11 (64-bit) 或 macOS 12+ (Apple Silicon；Intel 需在对应架构机器上构建)
 - Python 3.10+，并带有 Tkinter（macOS 建议使用 python.org 官方安装包；Homebrew Python 需另装对应的 `python-tk`）
 - 安装依赖：
 
