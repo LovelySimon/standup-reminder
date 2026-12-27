@@ -1,13 +1,15 @@
-"""全屏氛围感久坐提醒与站立倒计时覆盖层（径向光晕背景 + 3x 超采样精密表盘 + 抗锯齿玻璃按钮）。"""
+"""全屏氛围感久坐提醒与站立倒计时覆盖层（松间夜营 Blender 背景 + 细刻度表盘 + 玻璃药丸按钮）。"""
 
 from __future__ import annotations
 
+import math
 import random
 import tkinter as tk
 from typing import Callable
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
+from ambient import DUSK_PATH, POSTER_PATH, ambient_asset, cover_image
 from tracker import TrackerViewState, format_duration_zh, format_mmss
 from ui_kit import (
     FONT_DISPLAY,
@@ -26,6 +28,56 @@ WELLNESS_TIPS = [
     ("微步补水", "离开座椅走动几步，喝半杯温水并缓慢踮脚 10 次"),
     ("舒展腰背", "双手叉腰轻轻后仰扩胸，释放久坐带来的腰椎压力"),
 ]
+
+
+def _grade_overlay_backdrop(base: Image.Image, width: int, height: int, theme: str) -> Image.Image:
+    """在 Blender 静帧上压暗、调色与四角渐晕，保证大字/按钮清晰同时保留营地氛围。"""
+    if theme == "countdown":
+        tint = (3, 11, 10, 164)
+    elif theme == "complete":
+        tint = (8, 10, 7, 144)
+    else:
+        tint = (9, 8, 6, 152)
+    overlay = Image.new("RGBA", (width, height), tint)
+    out = Image.alpha_composite(base.convert("RGBA"), overlay)
+
+    vw, vh = 96, 64
+    vignette = Image.new("RGBA", (vw, vh), (0, 0, 0, 0))
+    for y in range(vh):
+        for x in range(vw):
+            dx = (x / (vw - 1) - 0.5) * 2.0
+            dy = (y / (vh - 1) - 0.5) * 2.0
+            distance = min(1.0, math.hypot(dx, dy * 0.86) / 1.06)
+            alpha = int(134 * (distance**2.15))
+            vignette.putpixel((x, y), (4, 8, 7, alpha))
+    vignette = vignette.resize((width, height), Image.Resampling.BILINEAR)
+    return Image.alpha_composite(out, vignette).convert("RGB")
+
+
+def _overlay_backdrop(width: int, height: int, theme: str = "alert") -> ImageTk.PhotoImage:
+    """优先使用「松间篝火」Blender 海报；资源缺失时回退到程序化氛围背景。"""
+    for relative in (POSTER_PATH, DUSK_PATH):
+        path = ambient_asset(relative)
+        if not path.is_file():
+            continue
+        try:
+            with Image.open(path) as im:
+                base = cover_image(im.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
+            base = base.filter(ImageFilter.GaussianBlur(radius=max(0.4, width / 2400.0)))
+            return ImageTk.PhotoImage(_grade_overlay_backdrop(base, width, height, theme))
+        except Exception:
+            continue
+    return render_ambient_backdrop(width, height, theme)
+
+
+def _render_soft_disc(size: int, color: tuple[int, int, int] = (6, 12, 10), alpha: int = 184) -> Image.Image:
+    """倒计时表盘背后的深色柔边圆盘，像一块被火光包围的圆形墨玉。"""
+    ss = 2
+    s = max(16, int(size) * ss)
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ImageDraw.Draw(img).ellipse((s * 0.045, s * 0.045, s * 0.955, s * 0.955), fill=(*color, alpha))
+    img = img.filter(ImageFilter.GaussianBlur(radius=s * 0.024))
+    return img.resize((int(size), int(size)), Image.Resampling.LANCZOS)
 
 
 def _render_glass_pill(
@@ -176,15 +228,16 @@ class FullScreenOverlayManager:
             win = tk.Toplevel(self.root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
-            win.attributes("-alpha", 0.96)
-            win.configure(bg="#0D0E12")
+            # 全屏提醒保持完全遮罩，避免桌面窗口文字透出干扰当下休息
+            win.attributes("-alpha", 1.0)
+            win.configure(bg="#08110F")
             win.geometry(f"{mon.width}x{mon.height}+{mon.left}+{mon.top}")
 
             canvas = tk.Canvas(
                 win,
                 width=mon.width,
                 height=mon.height,
-                bg="#0D0E12",
+                bg="#08110F",
                 highlightthickness=0,
                 bd=0,
             )
@@ -289,22 +342,22 @@ class FullScreenOverlayManager:
         cx, cy = w / 2, h / 2
         sc = max(0.75, min(1.45, h / 1080.0))
 
-        # 暖琥珀夕阳氛围光晕背景
-        backdrop = self._keep_img(render_ambient_backdrop(w, h, theme="alert"))
+        # 松间夜营 · 篝火海报氛围背景
+        backdrop = self._keep_img(_overlay_backdrop(w, h, theme="alert"))
         c.create_image(0, 0, anchor="nw", image=backdrop)
 
         # 顶部精致胶囊标签
         badge_img = self._keep_img(
-            _render_glass_pill(310 * sc, 42 * sc, int(21 * sc), "#2E1A10", 220, "#F97316", 220)
+            _render_glass_pill(360 * sc, 42 * sc, int(21 * sc), "#2B2118", 228, "#C58A55", 230)
         )
         badge_y = cy - 280 * sc
         c.create_image(cx, badge_y, image=badge_img)
         c.create_text(
             cx,
             badge_y,
-            text="久坐节律提醒  ·  STAND UP",
+            text="松间夜营  ·  STAND UP & BREATHE",
             fill=PALETTE["amber_text"],
-            font=(FONT_ZH, int(13 * sc), "bold"),
+            font=(FONT_ZH, int(12 * sc), "bold"),
         )
 
         # 主大标题（远距离一眼醒目）
@@ -312,9 +365,9 @@ class FullScreenOverlayManager:
         c.create_text(
             cx,
             cy - 175 * sc,
-            text="请立刻站起来活动一下",
-            fill="#FFFFFF",
-            font=(FONT_ZH, int(56 * sc), "bold"),
+            text="站起来，去火边坐一会儿",
+            fill="#FFF4E2",
+            font=(FONT_DISPLAY, int(51 * sc), "bold"),
         )
 
         # 久坐时长强调数字
@@ -323,19 +376,19 @@ class FullScreenOverlayManager:
             cy - 86 * sc,
             text=f"你已经连续久坐 {sit_mins} 分钟",
             fill=PALETTE["amber_bright"],
-            font=(FONT_ZH, int(26 * sc), "bold"),
+            font=(FONT_ZH, int(24 * sc), "bold"),
         )
 
         # 本次构成玻璃标签条（操控电脑 / 观看视频）
         chips: list[tuple[str, str, str]] = []
         if view.session_input_seconds >= 15:
-            chips.append((f"操控电脑  {format_duration_zh(view.session_input_seconds)}", "#0E2536", PALETTE["sky_text"]))
+            chips.append((f"操控电脑  {format_duration_zh(view.session_input_seconds)}", "#142923", "#B9DCC6"))
         if view.session_video_seconds >= 15:
-            chips.append((f"观看视频  {format_duration_zh(view.session_video_seconds)}", "#2E1A10", PALETTE["amber_text"]))
+            chips.append((f"观看视频  {format_duration_zh(view.session_video_seconds)}", "#2D2118", "#F5C895"))
         if view.snooze_count > 0:
-            chips.append((f"已推迟 {view.snooze_count} 次", "#2D141C", PALETTE["rose_text"]))
+            chips.append((f"已推迟 {view.snooze_count} 次", "#301E19", PALETTE["rose_text"]))
         if not chips:
-            chips.append(("持续专注用屏中 · 建议立即放松", "#1A1D25", PALETTE["text_secondary"]))
+            chips.append(("持续专注用屏中 · 建议立即放松", "#18231E", PALETTE["text_secondary"]))
 
         chip_y = cy - 22 * sc
         chip_w = 220 * sc
@@ -345,7 +398,7 @@ class FullScreenOverlayManager:
         start_cx = cx - total_cw / 2 + chip_w / 2
         for idx, (label, cbg, cfg) in enumerate(chips):
             x = start_cx + idx * (chip_w + chip_gap)
-            cimg = self._keep_img(_render_glass_pill(chip_w, chip_h, int(18 * sc), cbg, 210, "#343B4C", 180, False))
+            cimg = self._keep_img(_render_glass_pill(chip_w, chip_h, int(18 * sc), cbg, 218, "#4A5A4C", 180, False))
             c.create_image(x, chip_y, image=cimg)
             c.create_text(x, chip_y, text=label, fill=cfg, font=(FONT_ZH, int(12 * sc), "bold"))
 
@@ -354,7 +407,7 @@ class FullScreenOverlayManager:
         card_w, card_h = 620 * sc, 72 * sc
         card_y = cy + 52 * sc
         card_img = self._keep_img(
-            _render_glass_pill(card_w, card_h, int(16 * sc), "#14161C", 215, "#2C3240", 200)
+            _render_glass_pill(card_w, card_h, int(16 * sc), "#0E1813", 224, "#3A5042", 210)
         )
         c.create_image(cx, card_y, image=card_img)
         c.create_text(
@@ -368,11 +421,11 @@ class FullScreenOverlayManager:
             cx,
             card_y + 14 * sc,
             text=tip_body,
-            fill="#D1D5DB",
+            fill="#E1D7C5",
             font=(FONT_ZH, int(13 * sc), "normal"),
         )
 
-        # 主 CTA 大按钮（发光翠绿药丸）
+        # 主 CTA 大按钮（暖橙火光药丸）
         self._buttons.append(
             _GlassCanvasButton(
                 c,
@@ -382,11 +435,11 @@ class FullScreenOverlayManager:
                 74 * sc,
                 f"我站起来了 · 开始 {self._default_stand_min} 分钟倒计时",
                 command=lambda: self.on_start_standing(self._default_stand_min),
-                bg=PALETTE["jade"],
-                hover_bg="#059669",
-                fg="#031F17",
-                border="#6EE7B7",
-                hover_border="#A7F3D0",
+                bg="#EE9B5C",
+                hover_bg="#FFB374",
+                fg="#24140A",
+                border="#FFD4A5",
+                hover_border="#FFE7CA",
                 alpha=250,
                 font_size=int(19 * sc),
                 bold=True,
@@ -411,10 +464,10 @@ class FullScreenOverlayManager:
                     pill_h,
                     f"{mins} 分钟",
                     command=lambda m=mins: self.on_start_standing(m),
-                    bg="#0E2B24" if is_def else "#181B22",
-                    hover_bg="#134035" if is_def else "#242935",
-                    fg=PALETTE["jade_text"] if is_def else "#D1D5DB",
-                    border=PALETTE["jade"] if is_def else "#343B4C",
+                    bg="#3A2A1A" if is_def else "#17241E",
+                    hover_bg="#4A3622" if is_def else "#22342A",
+                    fg="#FFD6A7" if is_def else "#D7CEBB",
+                    border="#B57B4A" if is_def else "#34483C",
                     alpha=230,
                     font_size=int(13 * sc),
                     bold=is_def,
@@ -432,10 +485,10 @@ class FullScreenOverlayManager:
                 40 * sc,
                 f"稍后 {self._snooze_min} 分钟再提醒",
                 command=self.on_snooze,
-                bg="#14161C",
-                hover_bg="#212530",
-                fg=PALETTE["text_secondary"],
-                border="#2D3342",
+                bg="#15231D",
+                hover_bg="#203328",
+                fg="#C8C0AD",
+                border="#30453A",
                 alpha=200,
                 font_size=int(12 * sc),
                 bold=False,
@@ -447,7 +500,7 @@ class FullScreenOverlayManager:
             cx,
             h - 38 * sc,
             text="快捷键：Enter / 空格 立即站立  ·  数字键 1 / 2 / 3 / 5 快速启动对应倒计时",
-            fill="#6B7280",
+            fill="#B5AD9C",
             font=(FONT_ZH, int(11 * sc), "normal"),
         )
 
@@ -455,12 +508,12 @@ class FullScreenOverlayManager:
         self._secondary_countdown_ids.clear()
         for sc_canvas, sw, sh in self._secondary_canvases:
             sc_canvas.delete("all")
-            s_bg = self._keep_img(render_ambient_backdrop(sw, sh, theme="alert"))
+            s_bg = self._keep_img(_overlay_backdrop(sw, sh, theme="alert"))
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
-                sw / 2, sh / 2 - 42 * ssc, text="请立刻站起来！", fill="#FFFFFF",
-                font=(FONT_ZH, int(58 * ssc), "bold"),
+                sw / 2, sh / 2 - 42 * ssc, text="站起来，去火边坐一会儿", fill="#FFF4E2",
+                font=(FONT_DISPLAY, int(52 * ssc), "bold"),
             )
             sc_canvas.create_text(
                 sw / 2, sh / 2 + 44 * ssc, text=f"已连续久坐 {sit_mins} 分钟 · 请在主屏幕开始倒计时",
@@ -497,13 +550,13 @@ class FullScreenOverlayManager:
         cx, cy = w / 2, h / 2
         sc = max(0.75, min(1.45, h / 1080.0))
 
-        # 翡翠极光氛围背景
-        backdrop = self._keep_img(render_ambient_backdrop(w, h, theme="countdown"))
+        # 松间夜营 · 篝火海报氛围背景（倒计时阶段调冷、更沉静）
+        backdrop = self._keep_img(_overlay_backdrop(w, h, theme="countdown"))
         c.create_image(0, 0, anchor="nw", image=backdrop)
 
         # 顶部胶囊
         badge_img = self._keep_img(
-            _render_glass_pill(310 * sc, 42 * sc, int(21 * sc), "#0B2620", 220, "#10B981", 220)
+            _render_glass_pill(360 * sc, 42 * sc, int(21 * sc), "#172C22", 228, "#6FA98A", 225)
         )
         c.create_image(cx, cy - 325 * sc, image=badge_img)
         c.create_text(
@@ -517,28 +570,30 @@ class FullScreenOverlayManager:
         # 3x 超采样超大精密倒计时表盘
         self._dial_size = int(430 * sc)
         ring_cy = cy - 46 * sc
+        halo = _render_soft_disc(int(self._dial_size * 1.12), (5, 11, 9), 188)
+        c.create_image(cx, ring_cy, image=self._keep_img(ImageTk.PhotoImage(halo)))
         progress = view.standing_remaining / view.standing_target if view.standing_target > 0 else 0.0
         accent = PALETTE["amber"] if (view.standing_warning and pause_on_activity) else PALETTE["jade_bright"]
         self._dial_img = render_chronograph_dial(
             size=self._dial_size,
             progress=progress,
             accent_hex=accent,
-            bg_hex="#081517",
-            track_hex="#142C30",
-            ring_width=max(12, int(16 * sc)),
+            bg_hex=None,
+            track_hex="#2B4237",
+            ring_width=max(11, int(15 * sc)),
             clockwise=False,
             show_ticks=True,
-            glow_strength=1.25,
+            glow_strength=1.15,
         )
         self._dial_cache_key = (int(round(progress * 360)), accent)
         self._dial_item_id = c.create_image(cx, ring_cy, image=self._dial_img)
 
-        # 超大 Bahnschrift 倒计时数字（几米外清晰可读）
+        # 超大思源宋体数字（几米外清晰可读）
         self._countdown_text_id = c.create_text(
             cx,
             ring_cy - 14 * sc,
             text=format_mmss(view.standing_remaining),
-            fill="#FFFFFF",
+            fill="#FFF6E6",
             font=(FONT_DISPLAY, int(92 * sc), "bold"),
         )
         target_min = max(1, int(round(view.standing_target / 60.0)))
@@ -559,7 +614,7 @@ class FullScreenOverlayManager:
             else "⚠ 检测到键鼠操作，建议先离开座位好好放松两分钟哦"
         )
         warn_img = self._keep_img(
-            _render_glass_pill(560 * sc, 42 * sc, int(14 * sc), "#361F0E", 235, "#F97316", 240)
+            _render_glass_pill(560 * sc, 42 * sc, int(14 * sc), "#2D2118", 238, "#B57B4A", 240)
         )
         wb_bg = c.create_image(
             cx, warn_y, image=warn_img, state="normal" if view.standing_warning else "hidden"
@@ -568,7 +623,7 @@ class FullScreenOverlayManager:
             cx,
             warn_y,
             text=warn_msg,
-            fill="#FDE68A",
+            fill="#FFE6C7",
             font=(FONT_ZH, int(13 * sc), "bold"),
             state="normal" if view.standing_warning else "hidden",
         )
@@ -591,10 +646,10 @@ class FullScreenOverlayManager:
                     pill_h,
                     f"{mins} 分钟",
                     command=lambda m=mins: self.on_change_duration(m),
-                    bg="#0E2E26" if is_cur else "#111E22",
-                    hover_bg="#144539" if is_cur else "#192D33",
-                    fg=PALETTE["jade_text"] if is_cur else "#CBD5E1",
-                    border=PALETTE["jade"] if is_cur else "#264048",
+                    bg="#22382D" if is_cur else "#13221C",
+                    hover_bg="#2E4B3C" if is_cur else "#1C3027",
+                    fg="#D9EEE1" if is_cur else "#CFD5C8",
+                    border="#7FB596" if is_cur else "#2C4236",
                     alpha=230,
                     font_size=int(13 * sc),
                     bold=is_cur,
@@ -612,10 +667,10 @@ class FullScreenOverlayManager:
                 pill_h,
                 "+1 分钟",
                 command=self.on_extend_standing,
-                bg="#0E2536",
-                hover_bg="#143752",
-                fg=PALETTE["sky_text"],
-                border="#0284C7",
+                bg="#2B2118",
+                hover_bg="#3B2C1F",
+                fg="#FFD3A5",
+                border="#8A6542",
                 alpha=235,
                 font_size=int(13 * sc),
                 bold=True,
@@ -632,10 +687,10 @@ class FullScreenOverlayManager:
                 40 * sc,
                 "提前结束休息 (Esc)",
                 command=self.on_finish_early,
-                bg="#0D181C",
-                hover_bg="#16282E",
-                fg=PALETTE["text_secondary"],
-                border="#223840",
+                bg="#0F1A15",
+                hover_bg="#192A22",
+                fg="#C8C0AD",
+                border="#2D4136",
                 alpha=200,
                 font_size=int(12 * sc),
                 bold=False,
@@ -647,16 +702,16 @@ class FullScreenOverlayManager:
         self._secondary_countdown_ids.clear()
         for sc_canvas, sw, sh in self._secondary_canvases:
             sc_canvas.delete("all")
-            s_bg = self._keep_img(render_ambient_backdrop(sw, sh, theme="countdown"))
+            s_bg = self._keep_img(_overlay_backdrop(sw, sh, theme="countdown"))
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
                 sw / 2, sh / 2 - 96 * ssc, text="站立休息倒计时",
-                fill=PALETTE["jade_text"], font=(FONT_ZH, int(28 * ssc), "bold"),
+                fill=PALETTE["jade_text"], font=(FONT_DISPLAY, int(30 * ssc), "bold"),
             )
             tid = sc_canvas.create_text(
                 sw / 2, sh / 2 + 20 * ssc, text=format_mmss(view.standing_remaining),
-                fill="#FFFFFF", font=(FONT_DISPLAY, int(98 * ssc), "bold"),
+                fill="#FFF6E6", font=(FONT_DISPLAY, int(98 * ssc), "bold"),
             )
             self._secondary_countdown_ids.append(tid)
 
@@ -679,12 +734,12 @@ class FullScreenOverlayManager:
                 size=self._dial_size,
                 progress=progress,
                 accent_hex=accent,
-                bg_hex="#081517",
-                track_hex="#142C30",
-                ring_width=max(12, int(16 * sc)),
+                bg_hex=None,
+                track_hex="#2B4237",
+                ring_width=max(11, int(15 * sc)),
                 clockwise=False,
                 show_ticks=True,
-                glow_strength=1.25,
+                glow_strength=1.15,
             )
             c.itemconfigure(self._dial_item_id, image=self._dial_img)
 
@@ -711,29 +766,29 @@ class FullScreenOverlayManager:
         cx, cy = w / 2, h / 2
         sc = max(0.75, min(1.45, h / 1080.0))
 
-        backdrop = self._keep_img(render_ambient_backdrop(w, h, theme="complete"))
+        backdrop = self._keep_img(_overlay_backdrop(w, h, theme="complete"))
         c.create_image(0, 0, anchor="nw", image=backdrop)
 
-        # 抗锯齿绿玉完成徽章
+        # 抗锯齿暖金完成徽章
         badge_sz = int(144 * sc)
         ss = 3
         b_img = Image.new("RGBA", (badge_sz * ss, badge_sz * ss), (0, 0, 0, 0))
         bd = ImageDraw.Draw(b_img)
         bd.ellipse(
             (4 * ss, 4 * ss, badge_sz * ss - 4 * ss, badge_sz * ss - 4 * ss),
-            fill=hex_to_rgba(PALETTE["jade"], 255),
-            outline=hex_to_rgba("#A7F3D0", 230),
+            fill=(238, 155, 92, 255),
+            outline=(255, 227, 188, 235),
             width=4 * ss,
         )
         b_tk = self._keep_img(ImageTk.PhotoImage(b_img.resize((badge_sz, badge_sz), Image.Resampling.LANCZOS)))
         c.create_image(cx, cy - 125 * sc, image=b_tk)
         c.create_text(
-            cx, cy - 125 * sc, text="✓", fill="#031F17", font=(FONT_DISPLAY, int(58 * sc), "bold")
+            cx, cy - 125 * sc, text="✓", fill="#24140A", font=(FONT_ZH, int(58 * sc), "bold")
         )
 
         c.create_text(
-            cx, cy + 20 * sc, text="休息完成，精力满格！", fill="#FFFFFF",
-            font=(FONT_ZH, int(46 * sc), "bold"),
+            cx, cy + 20 * sc, text="休息完成，身心都暖了起来", fill="#FFF4E2",
+            font=(FONT_DISPLAY, int(43 * sc), "bold"),
         )
         c.create_text(
             cx, cy + 94 * sc, text=f"已自动开启下一轮 {next_sit_minutes} 分钟节律监控",
@@ -743,12 +798,12 @@ class FullScreenOverlayManager:
 
         for sc_canvas, sw, sh in self._secondary_canvases:
             sc_canvas.delete("all")
-            s_bg = self._keep_img(render_ambient_backdrop(sw, sh, theme="complete"))
+            s_bg = self._keep_img(_overlay_backdrop(sw, sh, theme="complete"))
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
                 sw / 2, sh / 2, text="休息完成！",
-                fill=PALETTE["jade_text"], font=(FONT_ZH, int(54 * ssc), "bold"),
+                fill=PALETTE["jade_text"], font=(FONT_DISPLAY, int(54 * ssc), "bold"),
             )
 
         self._complete_job = self.root.after(2600, self.hide)

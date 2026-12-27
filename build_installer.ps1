@@ -15,6 +15,9 @@ Write-Host "[2/3] 使用 PyInstaller 编译 StandUpReminder.exe..." -ForegroundC
 python -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name StandUpReminder `
     --icon assets\app_icon.ico `
+    --add-data "assets\ambient\campfire_loop.webp;assets\ambient" `
+    --add-data "assets\ambient\campfire_poster.png;assets\ambient" `
+    --add-data "assets\ambient\campfire_dusk.png;assets\ambient" `
     --exclude-module matplotlib `
     --exclude-module numpy `
     --exclude-module scipy `
