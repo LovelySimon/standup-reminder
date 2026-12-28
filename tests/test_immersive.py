@@ -24,10 +24,15 @@ from dashboard import (
 )
 from win_monitor import MonitorRect
 from ui_kit import (
+    FONT_DISPLAY,
+    FONT_ZH,
+    _load_pil_font,
+    _resolve_pil_font_file,
     render_brand_icon_image,
     render_frosted_panel,
     render_line_icon,
     render_scene_shade,
+    render_text_layer,
 )
 
 ICON_NAMES = [
@@ -194,6 +199,47 @@ class UIKitRenderTests(unittest.TestCase):
         self.assertGreater(shade.getpixel((200, 2))[3], 80)
         self.assertGreater(shade.getpixel((200, 297))[3], 80)
         self.assertLess(shade.getpixel((200, 150))[3], 20)
+
+    def test_immersive_font_files_resolve_for_noto_and_yahei(self) -> None:
+        if _resolve_pil_font_file(FONT_DISPLAY, True) is None:
+            self.skipTest("本机未找到可用的中文衬线字体文件")
+        for family, bold in ((FONT_DISPLAY, True), (FONT_DISPLAY, False), (FONT_ZH, True), (FONT_ZH, False)):
+            font = _load_pil_font(family, 48, bold)
+            self.assertIsNotNone(font, f"{family} bold={bold}")
+            self.assertGreater(font.getbbox("23:20")[2], 10)
+
+    def test_text_layer_is_supersampled_antialiased_and_transparent(self) -> None:
+        layer = render_text_layer(
+            420,
+            300,
+            [
+                ("23:20", FONT_DISPLAY, 64, True, "#FFF6E6", 210, 120),
+                ("实时累计中", FONT_ZH, 14, True, "#C8DBA4", 210, 210),
+            ],
+            dpi=96.0,
+            supersample=3,
+        )
+        self.assertIsNotNone(layer)
+        self.assertEqual(layer.size, (420, 300))
+        self.assertEqual(layer.mode, "RGBA")
+        alpha = layer.getchannel("A")
+        self.assertEqual(alpha.getpixel((0, 0)), 0)
+        # 3× 超采样 + LANCZOS 缩小：边缘必须出现大量中间 alpha，而不是 0/255 硬切。
+        histogram = alpha.histogram()
+        soft_edge_pixels = sum(histogram[1:255])
+        self.assertGreater(soft_edge_pixels, 250, "text edge has no antialiasing gradient")
+        self.assertGreater(alpha.getextrema()[1], 200)
+        ink = layer.getbbox()
+        self.assertIsNotNone(ink)
+        self.assertGreater(ink[2] - ink[0], 120)
+        self.assertGreater(ink[3] - ink[1], 90)
+
+    def test_text_layer_returns_none_when_font_missing_for_tk_fallback(self) -> None:
+        from unittest import mock
+
+        with mock.patch("ui_kit._load_pil_font", return_value=None):
+            layer = render_text_layer(200, 100, [("23:20", FONT_DISPLAY, 40, True, "#FFF6E6", 100, 50)])
+        self.assertIsNone(layer)
 
 
 class DashboardHelperTests(unittest.TestCase):

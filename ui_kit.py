@@ -12,10 +12,11 @@ import math
 import os
 import tkinter as tk
 from ctypes import wintypes
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageTk
 
 # =============================================================================
 # 视觉主题：Pinewood Nights（松间夜营 · 温暖夜营风）
@@ -85,6 +86,139 @@ else:
 
 FONT_LATIN = "Bahnschrift" if _font_file_exists("bahnschrift.ttf") else "Segoe UI"
 FONT_MONO = "Cascadia Mono" if _font_file_exists("CascadiaMono.ttf", "CascadiaCode.ttf") else "Consolas"
+
+# FreeType 字体候选表：Tk 用字体族名，Pillow 需要具体的字体文件（TTC 还要指定 face index）。
+# 每项为（文件名, TTC index, 可变字重轴；None 表示静态字重）。
+_FONT_FILE_CANDIDATES: dict[str, tuple[tuple[tuple, ...], tuple[tuple, ...]]] = {
+    "Noto Serif SC": (
+        (
+            ("NotoSerifSC-VF.ttf", 0, 400),
+            ("NotoSerifSC-Regular.otf", 0, None),
+            ("NotoSerifSC-Regular.ttf", 0, None),
+            ("NotoSerifSC.ttf", 0, None),
+            ("STZHONGS.TTF", 0, None),
+        ),
+        (
+            ("NotoSerifSC-VF.ttf", 0, 700),
+            ("NotoSerifSC-Bold.otf", 0, None),
+            ("NotoSerifSC-SemiBold.otf", 0, None),
+            ("NotoSerifSC-Regular.otf", 0, None),
+            ("STZHONGS.TTF", 0, None),
+        ),
+    ),
+    "Source Han Serif SC": (
+        (
+            ("SourceHanSerifSC-VF.ttf", 0, 400),
+            ("SourceHanSerifSC-Regular.otf", 0, None),
+        ),
+        (
+            ("SourceHanSerifSC-VF.ttf", 0, 700),
+            ("SourceHanSerifSC-Bold.otf", 0, None),
+            ("SourceHanSerifSC-Regular.otf", 0, None),
+        ),
+    ),
+    "STZhongsong": ((("STZHONGS.TTF", 0, None),), (("STZHONGS.TTF", 0, None),)),
+    "SimSun": ((("simsun.ttc", 0, None),), (("simsun.ttc", 0, None),)),
+    "Georgia": ((("georgia.ttf", 0, None),), (("georgiab.ttf", 0, None), ("georgia.ttf", 0, None))),
+    "Microsoft YaHei UI": (
+        (("msyh.ttc", 1, None), ("msyh.ttf", 0, None)),
+        (("msyhbd.ttc", 1, None), ("msyhbd.ttf", 0, None), ("msyh.ttc", 1, None)),
+    ),
+    "Noto Sans SC": (
+        (
+            ("NotoSansSC-VF.ttf", 0, 400),
+            ("NotoSansSC-Regular.otf", 0, None),
+        ),
+        (
+            ("NotoSansSC-VF.ttf", 0, 700),
+            ("NotoSansSC-Bold.otf", 0, None),
+            ("NotoSansSC-Regular.otf", 0, None),
+        ),
+    ),
+    "DengXian": (
+        (("Deng.ttf", 0, None),),
+        (("Dengb.ttf", 0, None), ("Deng.ttf", 0, None)),
+    ),
+    "Segoe UI": (
+        (("segoeui.ttf", 0, None),),
+        (("seguisb.ttf", 0, None), ("segoeuib.ttf", 0, None), ("segoeui.ttf", 0, None)),
+    ),
+}
+
+
+def _font_directories() -> tuple[Path, ...]:
+    dirs = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        dirs.append(Path(local) / "Microsoft" / "Windows" / "Fonts")
+    return tuple(d for d in dirs if d.is_dir())
+
+
+@lru_cache(maxsize=64)
+def _resolve_pil_font_file(family: str, bold: bool) -> tuple[str, int, int | None] | None:
+    """把界面字体族映射到 FreeType 可加载的字体文件，找不到时返回 None。"""
+    family_specs = _FONT_FILE_CANDIDATES.get(family, _FONT_FILE_CANDIDATES["Segoe UI"])
+    ordered = family_specs[1 if bold else 0]
+    dirs = _font_directories()
+    for name, index, weight in ordered:
+        for folder in dirs:
+            path = folder / name
+            if path.is_file():
+                return str(path), int(index), weight
+    return None
+
+
+@lru_cache(maxsize=96)
+def _load_pil_font(family: str, pixel_size: int, bold: bool) -> ImageFont.FreeTypeFont | None:
+    spec = _resolve_pil_font_file(family, bold)
+    if spec is None:
+        return None
+    path, index, weight = spec
+    try:
+        font = ImageFont.truetype(path, max(1, int(pixel_size)), index=index)
+    except Exception:
+        return None
+    if weight is not None:
+        try:
+            font.set_variation_by_axes([int(weight)])
+        except Exception:
+            pass
+    return font
+
+
+def render_text_layer(
+    width: int,
+    height: int,
+    items: list[tuple[str, str, int, bool, str, float, float]],
+    *,
+    dpi: float = 96.0,
+    supersample: int = 3,
+) -> Image.Image | None:
+    """用 FreeType 渲染透明文字层，专供沉浸模式大字号数字使用。
+
+    ``items`` 每项为 ``(文字, 字体族, Tk 磅值, 粗体, 颜色, 中心 x, 中心 y)``。
+    先按 ``dpi / 72`` 把 Tk 磅值换算为像素字号，再以 ``supersample`` 倍
+    超采样绘制并 LANCZOS 缩小，得到类似矢量排版的柔和边缘；任何字体文件
+    缺失时返回 ``None``，调用方可回退到 Tk 原生文字。
+    """
+    width, height = max(1, int(width)), max(1, int(height))
+    scale = max(1, min(4, int(supersample)))
+    layer = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    for text, family, point_size, bold, color, cx, cy in items:
+        if not text:
+            continue
+        pixel_size = max(1, int(round(float(point_size) * float(dpi) / 72.0)))
+        font = _load_pil_font(family, pixel_size * scale, bool(bold))
+        if font is None:
+            return None
+        bbox = font.getbbox(text, anchor="la")
+        ink_w = max(0, bbox[2] - bbox[0])
+        ink_h = max(0, bbox[3] - bbox[1])
+        x = cx * scale - ink_w / 2.0 - bbox[0]
+        y = cy * scale - ink_h / 2.0 - bbox[1]
+        draw.text((x, y), text, font=font, fill=color, anchor="la")
+    return layer.resize((width, height), Image.Resampling.LANCZOS)
 
 
 def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:

@@ -7,6 +7,8 @@ import json
 import re
 import subprocess
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -21,6 +23,94 @@ log = get_logger("updater")
 _SHA256_RE = re.compile(r"sha-?256.{0,60}?([0-9a-fA-F]{64})", re.IGNORECASE | re.DOTALL)
 _TAG_URL_RE = re.compile(r"/releases/tag/([^/?#]+)")
 _EXE_HREF_RE = re.compile(r'(/[^"\'\s<>]+/releases/download/[^"\'\s<>]+\.exe)', re.IGNORECASE)
+
+# 某些 Windows 代理会劫持 HTTPS 后在 TLS 握手阶段直接断开（代理仍监听端口，但无法访问
+# GitHub）。urllib 默认会一直走系统代理，因此这里提供一次直连回退，并在短时间内记住结果，
+# 避免同一轮检查/下载的后续请求重复等待代理超时。仅对已配置代理的情况回退，不影响无代理用户。
+_DIRECT_FALLBACK_SECONDS = 300.0
+_direct_preferred_until = 0.0
+_direct_lock = threading.Lock()
+_direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _has_configured_proxy() -> bool:
+    try:
+        proxies = urllib.request.getproxies()
+        return any(bool(proxies.get(key)) for key in ("http", "https"))
+    except Exception:
+        return False
+
+
+def _reset_direct_preference() -> None:
+    """测试或网络恢复后清除直连优先标记。"""
+    global _direct_preferred_until
+    with _direct_lock:
+        _direct_preferred_until = 0.0
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    """打开只读 HTTP(S) 请求；系统代理失败时自动直连重试。
+
+    GitHub 的更新检查与安装包下载只使用 GET。只要系统配置了代理，代理连接/TLS 失败
+    或代理出口被 GitHub 限流（403/429）时都会尝试直连；若直连也失败，仍保留第一次的
+    原始异常。无代理用户不会额外发请求。
+    """
+    global _direct_preferred_until
+    now = time.monotonic()
+    proxy_configured = _has_configured_proxy()
+    with _direct_lock:
+        prefer_direct = _direct_preferred_until > now
+
+    first_error: Exception | None = None
+    if prefer_direct:
+        for attempt in range(2):
+            try:
+                return _direct_opener.open(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                first_error = first_error or exc
+                if exc.code not in (403, 429):
+                    raise
+                break
+            except Exception as exc:
+                first_error = first_error or exc
+                if attempt == 0:
+                    time.sleep(0.15)
+        with _direct_lock:
+            _direct_preferred_until = 0.0
+
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if not (proxy_configured and exc.code in (403, 429)):
+            raise
+        first_error = first_error or exc
+    except Exception as first_exc:
+        if not _has_configured_proxy():
+            raise
+        first_error = first_error or first_exc
+
+    if not proxy_configured or first_error is None:
+        if first_error is not None:
+            raise first_error
+        raise RuntimeError("GitHub 请求未得到响应")
+
+    log.warning("GitHub 连接经系统代理失败，尝试直连: %s", first_error)
+    for attempt in range(2):
+        try:
+            resp = _direct_opener.open(req, timeout=timeout)
+            break
+        except Exception as exc:
+            if attempt == 0:
+                time.sleep(0.15)
+                continue
+            log.warning("GitHub 直连回退也失败: %s", exc)
+            raise first_error
+    else:  # pragma: no cover - 循环内已 return/raise
+        raise first_error
+    with _direct_lock:
+        _direct_preferred_until = time.monotonic() + _DIRECT_FALLBACK_SECONDS
+    log.info("GitHub 直连可用，后续请求优先直连并在 %.0f 秒后重新探测代理", _DIRECT_FALLBACK_SECONDS)
+    return resp
 
 
 @dataclass(frozen=True)
@@ -119,7 +209,7 @@ def _check_via_web_redirect(
     """优先走 github.com/releases/latest 网页跳转，完全绕开 api.github.com 60次/小时 403 限流。"""
     headers = {"User-Agent": f"StandUpReminder/{current_version}"}
     req = urllib.request.Request(releases_page_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout) as resp:
         final_url = resp.geturl()
         page_html = resp.read().decode("utf-8", errors="ignore")
 
@@ -139,7 +229,7 @@ def _check_via_web_redirect(
     expanded_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}"
     try:
         req_assets = urllib.request.Request(expanded_url, headers=headers)
-        with urllib.request.urlopen(req_assets, timeout=timeout) as resp_assets:
+        with _open_url(req_assets, timeout) as resp_assets:
             assets_html = resp_assets.read().decode("utf-8", errors="ignore")
         links = _EXE_HREF_RE.findall(assets_html)
         chosen_href = ""
@@ -184,7 +274,7 @@ def _check_via_api(
             "User-Agent": f"StandUpReminder/{current_version}",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     return parse_release_payload(payload)
 
@@ -282,7 +372,7 @@ def download_installer(
     total = release.asset_size
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout) as resp:
             content_len = resp.headers.get("Content-Length")
             if content_len and content_len.isdigit():
                 total = int(content_len)

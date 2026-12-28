@@ -1,10 +1,10 @@
 # 久坐提醒助手 (StandUp Reminder)
 
 一款轻量、优雅、真正懂「看视频也算久坐」的 Windows 后台久坐监控与站立倒计时工具。  
-v1.2.1 在 **「松间夜营 · Pinewood Nights」** 的基础上加入 **读书模式（纯计时）**，放大右侧控制区字号并让倒计时数字与提示完整收进表盘圆圈。
+v1.2.1 在 **「松间夜营 · Pinewood Nights」** 的基础上加入 **读书模式（纯计时）**，放大右侧控制区字号并让倒计时数字与提示完整收进表盘圆圈。v1.2.2 进一步把沉浸模式大数字改为 FreeType 3× 超采样合成（边缘更顺滑），并修复系统代理异常时更新检查显示“无法连接 GitHub”的问题。
 
 > **立即下载安装（Windows 10 / 11 64 位，免装 Python）**：  
-> 前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest) 下载 **`StandUpReminder_Setup_v1.2.1.exe`**，双击即可按中文向导一键安装使用！
+> 前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest) 下载 **`StandUpReminder_Setup_v1.2.2.exe`**，双击即可按中文向导一键安装使用！
 >
 > **macOS 版本（独立分支，Apple Silicon）**：  
 > 前往 [v1.1.3 Releases 页面](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.1.3) 下载 **`StandUpReminder-v1.1.3-macOS-arm64.dmg`**（或 `.zip`），打开后把 `StandUpReminder.app` 拖入「应用程序」。  
@@ -48,7 +48,11 @@ v1.2.1 在 **「松间夜营 · Pinewood Nights」** 的基础上加入 **读书
    - 右侧「今日林间手记」与「计时规则 / 检测与偏好」整体放大字号，步进器、默认站立胶囊与开关同步舒展；窄窗口自动切换 2×2 数据格与紧凑行距，不重叠、不裁切。
    - 全屏站立倒计时按真实字体宽高与圆环内径自动选择字号，并把数字与目标提示作为一个整体在圈内居中；小屏与高 DPI 下不再溢出或压线。
 
-7. **现代桌面体验 + 一键检查更新 + 自动清理日志**
+7. **沉浸数字高清重绘与更新连接修复（v1.2.2 新增）**
+   - 沉浸模式的大数字 / 目标 / 状态由 Pillow + FreeType 以 3× 超采样渲染后合成进表盘图层，边缘过渡更平滑，不再出现 Tk 直接栅格化造成的锯齿与轻微彩边；字体文件缺失时自动回退 Tk 原生文字。
+   - 检查更新与下载安装包时，若系统代理连接失败或被 GitHub 限流（403/429），自动回退直连并在短时间内记住直连可用，解决“无法连接 GitHub”的误报；无代理用户不受影响。
+
+8. **现代桌面体验 + 一键检查更新 + 自动清理日志**
    - Windows 10/11 原生深色标题栏 + 3x 超采样渲染 + 药丸滑动开关与步进器，所有规则修改即时自动保存。
    - 内置 GitHub Releases **自动检查更新与一键下载覆盖升级**（带 SHA-256 完整性校验）。
    - 完整记录运行轨迹与异常堆栈（`%LOCALAPPDATA%\StandUpReminder\logs\standup.log`），单文件 1 MB 自动轮转、总空间默认上限 **5 MB** / 保留 **7 天**，定时自动清理。
@@ -93,7 +97,7 @@ v1.2.1 在 **「松间夜营 · Pinewood Nights」** 的基础上加入 **读书
 ## 下载与安装（普通用户推荐）
 
 1. 打开本仓库右侧或顶部的 **[Releases](https://github.com/LovelySimon/standup-reminder/releases/latest)** 页面；
-2. 下载 **`StandUpReminder_Setup_v1.2.1.exe`**；
+2. 下载 **`StandUpReminder_Setup_v1.2.2.exe`**；
 3. 双击运行安装向导，可勾选创建桌面快捷方式与开机自动启动；
 4. 随时可在 Windows「设置 → 应用」或开始菜单标准卸载。
 
@@ -148,7 +152,7 @@ python main.py --test-alert
 ```powershell
 python -m unittest discover -s tests -v
 ```
-覆盖：配置读写、久坐/视频/站立状态机、**读书模式专项测试（锁屏 / 离屏仍纯计时、提醒与推迟到期、手动暂停恢复重置、站立不告警、模式平滑切换、持久化）**、日志轮转、更新校验，以及沉浸模式配置、Blender 动图契约（96 帧 / 900×600 / 8s）、首尾循环无缝性、封面裁切、图标与毛玻璃不变量。共 **48 项**。
+覆盖：配置读写、久坐/视频/站立状态机、**读书模式专项测试（锁屏 / 离屏仍纯计时、提醒与推迟到期、手动暂停恢复重置、站立不告警、模式平滑切换、持久化）**、日志轮转、更新校验（含代理失败自动直连回退）、以及沉浸模式配置、Blender 动图契约（96 帧 / 900×600 / 8s）、首尾循环无缝性、封面裁切、图标与毛玻璃不变量、沉浸文字超采样抗锯齿与字体缺失回退。共 **56 项**。
 
 ### 重新生成 Blender 篝火资产（可选）
 ```powershell

@@ -44,6 +44,7 @@ from ui_kit import (
     render_frosted_panel,
     render_line_icon,
     render_scene_shade,
+    render_text_layer,
     trim_process_memory,
 )
 from updater import ReleaseInfo
@@ -390,8 +391,14 @@ class DashboardWindow:
         self._still_cache: dict[tuple[str, int, int], ImageTk.PhotoImage] = {}
         self._dial_img = self._placeholder
         self.dial_size = 304
-        self._dial_cache_key: tuple[bool, int, int, str] | None = None
+        self._dial_cache_key: tuple | None = None
         self._dial_text_cache: tuple[int, tuple[float, float, float]] | None = None
+        self._dial_time_text = self._time_text
+        self._dial_limit_text = f"/ {format_mmss(config.sit_limit_minutes * 60)}"
+        self._dial_sub_text = self._sub_text
+        self._dial_sub_color = self._sub_color
+        self._immersive_text_raster_ok = False
+        self._tk_dpi = max(72.0, float(self.root.winfo_fpixels("1i")))
         self._dial_resize_job: str | None = None
         self._bg_resize_job: str | None = None
         self._toast_job: str | None = None
@@ -1977,15 +1984,18 @@ class DashboardWindow:
     def _layout_immersive(self, w: int, h: int, allow_dial_redraw: bool) -> None:
         """沉浸全屏：隐藏全部面板/按钮，只保留篝火背景与计时圆圈。"""
         c = self.canvas
-        keep = {
-            self._id_bg,
-            self._id_shade,
-            self._id_dial_img,
-            self._id_dial_time_shadow,
-            self._id_dial_time,
-            self._id_dial_limit,
-            self._id_dial_sub,
-        }
+        # 文字已烘焙进表盘图层时，Tk 原生文字项保持隐藏；字体文件缺失时
+        # （_immersive_text_raster_ok=False）保留它们作为可读的降级路径。
+        keep = {self._id_bg, self._id_shade, self._id_dial_img}
+        if not self._immersive_text_raster_ok:
+            keep.update(
+                {
+                    self._id_dial_time_shadow,
+                    self._id_dial_time,
+                    self._id_dial_limit,
+                    self._id_dial_sub,
+                }
+            )
         for item_id in c.find_all():
             c.itemconfigure(item_id, state="normal" if item_id in keep else "hidden")
         self._stage_h = 0
@@ -2040,7 +2050,19 @@ class DashboardWindow:
     def _render_dial_if_needed(self, ratio: float, accent: str) -> None:
         self._last_ratio = ratio
         self._last_accent = accent
-        cache_key = (self._immersive, self.dial_size, int(round(ratio * 240)), accent)
+        if self._immersive:
+            cache_key = (
+                True,
+                self.dial_size,
+                int(round(ratio * 240)),
+                accent,
+                self._dial_time_text,
+                self._dial_limit_text,
+                self._dial_sub_text,
+                self._dial_sub_color,
+            )
+        else:
+            cache_key = (False, self.dial_size, int(round(ratio * 240)), accent)
         if cache_key != self._dial_cache_key:
             self._dial_cache_key = cache_key
             if self._immersive:
@@ -2062,9 +2084,18 @@ class DashboardWindow:
             self.canvas.itemconfigure(self._id_dial_img, image=self._dial_img)
 
     def _render_immersive_dial_photo(
-        self, ratio: float, accent: str, dial_size: int | None = None
+        self,
+        ratio: float,
+        accent: str,
+        dial_size: int | None = None,
+        *,
+        time_text: str | None = None,
+        limit_text: str | None = None,
+        sub_text: str | None = None,
+        sub_color: str | None = None,
     ) -> ImageTk.PhotoImage | tk.PhotoImage:
-        """圆盘与表盘先合成一张图：圆盘内部完全不透明，仅外缘保留柔边透明。"""
+        """沉浸表盘：圆盘 + 刻度环 + Pillow 3× 超采样的三行文字合成一张图。"""
+        c = self.canvas
         d = dial_size or self.dial_size
         halo_size = max(16, int(d * 1.26))
         if self._immersive_halo_base is None or self._immersive_halo_base[0] != halo_size:
@@ -2083,13 +2114,51 @@ class DashboardWindow:
         composed = self._immersive_halo_base[1].copy()
         offset = ((halo_size - d) // 2, (halo_size - d) // 2)
         composed.alpha_composite(dial, dest=offset)
+
+        # 文字用 FreeType 3x 超采样渲染后合成到圆盘图层上，与背景动画解耦：
+        # 每秒只重建一次表盘，12fps 背景仍然走 PhotoImage.paste 的快速路径。
+        time_text = self._dial_time_text if time_text is None else time_text
+        limit_text = self._dial_limit_text if limit_text is None else limit_text
+        sub_text = self._dial_sub_text if sub_text is None else sub_text
+        sub_color = self._dial_sub_color if sub_color is None else sub_color
+        time_size, limit_size, sub_size = _dial_font_sizes(d)
+        time_dy, limit_dy, sub_dy = self._dial_text_offsets(d)
+        center = halo_size / 2.0
+        text_layer = render_text_layer(
+            halo_size,
+            halo_size,
+            [
+                (time_text, FONT_DISPLAY, time_size, True, "#FFF6E6", center, center + time_dy),
+                (limit_text, FONT_DISPLAY, limit_size, False, PALETTE["text_muted"], center, center + limit_dy),
+                (sub_text, FONT_ZH, sub_size, True, sub_color, center, center + sub_dy),
+            ],
+            dpi=self._tk_dpi,
+            supersample=3,
+        )
+        self._immersive_text_raster_ok = text_layer is not None
+        if text_layer is not None:
+            composed = Image.alpha_composite(composed, text_layer)
+        # FreeType 字体缺失时回退：保留图层里已有的圆盘与刻度，Tk 原生文字仍会显示。
+        try:
+            c.itemconfigure(self._id_dial_time_shadow, state="hidden" if self._immersive_text_raster_ok else "normal")
+            c.itemconfigure(self._id_dial_time, state="hidden" if self._immersive_text_raster_ok else "normal")
+            c.itemconfigure(self._id_dial_limit, state="hidden" if self._immersive_text_raster_ok else "normal")
+            c.itemconfigure(self._id_dial_sub, state="hidden" if self._immersive_text_raster_ok else "normal")
+        except Exception:
+            pass
         return photo_image_fast(composed)
 
     def _build_immersive_assets(self, mw: int, mh: int) -> dict:
         """在屏幕外准备全屏首帧：动态篝火、合成表盘与四周渐晕。"""
         dial_size = _immersive_dial_size(mw, mh)
         dial_photo = self._render_immersive_dial_photo(
-            self._last_ratio, self._last_accent, dial_size
+            self._last_ratio,
+            self._last_accent,
+            dial_size,
+            time_text=self._dial_time_text,
+            limit_text=self._dial_limit_text,
+            sub_text=self._dial_sub_text,
+            sub_color=self._dial_sub_color,
         )
         shade = render_scene_shade(
             mw, mh, top_height=120, bottom_height=150, top_alpha=80, bottom_alpha=120
@@ -2114,6 +2183,10 @@ class DashboardWindow:
                 dial_size,
                 int(round(self._last_ratio * 240)),
                 self._last_accent,
+                self._dial_time_text,
+                self._dial_limit_text,
+                self._dial_sub_text,
+                self._dial_sub_color,
             ),
             "shade_photo": shade_photo,
             "bg_photo": bg_photo,
@@ -2923,12 +2996,14 @@ class DashboardWindow:
             dial_accent = PALETTE["amber_bright"] if reading else PALETTE["rose"]
         if mode == TrackerMode.ALERTING:
             dial_accent = PALETTE["amber_bright"]
-        self._render_dial_if_needed(ratio, dial_accent)
 
         clock_text = format_mmss(clock_seconds)
+        limit_text = f"/ {format_mmss(clock_limit)}"
+        self._dial_time_text = clock_text
+        self._dial_limit_text = limit_text
         c.itemconfigure(self._id_dial_time, text=clock_text)
         c.itemconfigure(self._id_dial_time_shadow, text=clock_text)
-        c.itemconfigure(self._id_dial_limit, text=f"/ {format_mmss(clock_limit)}")
+        c.itemconfigure(self._id_dial_limit, text=limit_text)
         if standing_mode:
             left_title = "站立休息中"
         elif reading:
@@ -2958,8 +3033,13 @@ class DashboardWindow:
             sub_txt = "实时累计中"
             top_txt = f"距提醒 {format_mmss(rem)}"
 
+        self._dial_sub_text = sub_txt
+        self._dial_sub_color = dial_accent
         c.itemconfigure(self._id_dial_sub, text=sub_txt, fill=dial_accent)
         c.itemconfigure(self._id_rem_badge, text=top_txt, fill=dial_accent)
+        # 三行文字状态就绪后再合成表盘；沉浸模式会把文字烘焙进 Pillow 图层，
+        # 背景动画每帧只 paste 背景，不会带着旧文字一起刷新。
+        self._render_dial_if_needed(ratio, dial_accent)
 
         # 3. 双色构成条与图例
         self._last_input_sec = view.session_input_seconds
