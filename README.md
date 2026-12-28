@@ -1,10 +1,10 @@
 # 久坐提醒助手 (StandUp Reminder)
 
 一款轻量、优雅、真正懂「看视频也算久坐」的 Windows 后台久坐监控与站立倒计时工具。  
-v1.2.0 换上 **「松间夜营 · Pinewood Nights」** 新界面：一盏由 Blender 建模并循环渲染的篝火，陪你从屏幕前站起来，去火边歇一会儿。
+v1.2.1 在 **「松间夜营 · Pinewood Nights」** 的基础上加入 **读书模式（纯计时）**，放大右侧控制区字号并让倒计时数字与提示完整收进表盘圆圈。
 
 > **立即下载安装（Windows 10 / 11 64 位，免装 Python）**：  
-> 前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest) 下载 **`StandUpReminder_Setup_v1.2.0.exe`**，双击即可按中文向导一键安装使用！
+> 前往 [Releases 最新版本页面](https://github.com/LovelySimon/standup-reminder/releases/latest) 下载 **`StandUpReminder_Setup_v1.2.1.exe`**，双击即可按中文向导一键安装使用！
 >
 > **macOS 版本（独立分支，Apple Silicon）**：  
 > 前往 [v1.1.3 Releases 页面](https://github.com/LovelySimon/standup-reminder/releases/tag/v1.1.3) 下载 **`StandUpReminder-v1.1.3-macOS-arm64.dmg`**（或 `.zip`），打开后把 `StandUpReminder.app` 拖入「应用程序」。  
@@ -37,7 +37,18 @@ v1.2.0 换上 **「松间夜营 · Pinewood Nights」** 新界面：一盏由 Bl
    - **其他界面为静态篝火**：普通主面板保持暮色营地静帧，全屏提醒、站立倒计时、完成页与副屏使用静态篝火海报，均不播放动图；放大计时仍可在普通面板中铺开表盘。
    - 沉浸动图聚焦 12fps、失焦自动降到 4fps、最小化托盘暂停；动图资源缺失时回退到静态海报。
 
-5. **现代桌面体验 + 一键检查更新 + 自动清理日志**
+5. **读书模式 · 专注时只计时，不再监控键鼠与视频（v1.2.1 新增）**
+   - 点击顶部「读书模式」药丸、在「检测与偏好」打开首项开关，或在托盘右键菜单勾选「读书模式（纯计时）」即可开启，三处实时同步并自动保存。
+   - 开启后完全忽略键鼠、视频、锁屏与离开信号，只按真实时间累计读书专注时长；达到阈值照常大屏提醒，稍后提醒也按纯时间倒计时，绝不触发离开自动清零。
+   - 读书期间后台跳过键鼠与 WASAPI 采样；站立倒计时为纯粹倒计时，不再出现防偷懒暂停。手动暂停 / 继续 / 重置仍照常生效。
+   - 主面板状态胶囊、表盘、图例与全屏提醒均切换为护眼苔绿读书配色；提醒页会显示本次「读书专注 XX 分钟」，托盘悬浮提示显示 `读书模式 · 纯计时`。
+   - 可随时开启 / 关闭；切换时保留当前已累计的久坐进度，并清理旧的感知缓存。
+
+6. **更大字号与更稳的倒计时排版（v1.2.1 新增）**
+   - 右侧「今日林间手记」与「计时规则 / 检测与偏好」整体放大字号，步进器、默认站立胶囊与开关同步舒展；窄窗口自动切换 2×2 数据格与紧凑行距，不重叠、不裁切。
+   - 全屏站立倒计时按真实字体宽高与圆环内径自动选择字号，并把数字与目标提示作为一个整体在圈内居中；小屏与高 DPI 下不再溢出或压线。
+
+7. **现代桌面体验 + 一键检查更新 + 自动清理日志**
    - Windows 10/11 原生深色标题栏 + 3x 超采样渲染 + 药丸滑动开关与步进器，所有规则修改即时自动保存。
    - 内置 GitHub Releases **自动检查更新与一键下载覆盖升级**（带 SHA-256 完整性校验）。
    - 完整记录运行轨迹与异常堆栈（`%LOCALAPPDATA%\StandUpReminder\logs\standup.log`），单文件 1 MB 自动轮转、总空间默认上限 **5 MB** / 保留 **7 天**，定时自动清理。
@@ -54,9 +65,13 @@ v1.2.0 换上 **「松间夜营 · Pinewood Nights」** 新界面：一盏由 Bl
 | --- | --- |
 | ![普通模式](docs/screenshots/normal.png) | ![偏好设置](docs/screenshots/preferences.png) |
 
-| 久坐提醒（全屏） | 站立倒计时（全屏） |
+| 读书模式 · 纯计时 | 站立倒计时（全屏） |
 | --- | --- |
-| ![全屏提醒](docs/screenshots/alert.png) | ![站立倒计时](docs/screenshots/countdown.png) |
+| ![读书模式](docs/screenshots/reading.png) | ![站立倒计时](docs/screenshots/countdown.png) |
+
+| 久坐提醒（全屏） | 休息完成（全屏） |
+| --- | --- |
+| ![全屏提醒](docs/screenshots/alert.png) | ![休息完成](docs/screenshots/complete.png) |
 
 > 更多设计说明、色板、组件与资源出处见 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
@@ -67,12 +82,18 @@ v1.2.0 换上 **「松间夜营 · Pinewood Nights」** 新界面：一盏由 Bl
 - **退出**：按 `Esc` 停止动图并恢复原窗口；也可从托盘退出程序。
 - 选择会写入配置，下次启动自动延续；若动图资源缺失，沉浸全屏退回静态篝火海报，不会崩溃或黑屏。
 
+### 读书模式怎么用
+
+- **开启**：顶部「读书模式」药丸、右下「检测与偏好 → 读书模式」开关或托盘右键「读书模式（纯计时）」，三处同步。
+- **专心读**：此时只看分钟与秒，不再采样键鼠、音频、锁屏或视频信号；离开、锁屏、看视频都不会打断，也不会离开清零。
+- **休息**：到阈值照常全屏提醒；站立阶段只做纯粹倒计时，可照常暂停 / 继续 / 重置。再次点击任一入口即可退出读书模式。
+
 ---
 
 ## 下载与安装（普通用户推荐）
 
 1. 打开本仓库右侧或顶部的 **[Releases](https://github.com/LovelySimon/standup-reminder/releases/latest)** 页面；
-2. 下载 **`StandUpReminder_Setup_v1.2.0.exe`**；
+2. 下载 **`StandUpReminder_Setup_v1.2.1.exe`**；
 3. 双击运行安装向导，可勾选创建桌面快捷方式与开机自动启动；
 4. 随时可在 Windows「设置 → 应用」或开始菜单标准卸载。
 
@@ -127,13 +148,13 @@ python main.py --test-alert
 ```powershell
 python -m unittest discover -s tests -v
 ```
-覆盖：配置读写、久坐/视频/站立状态机、日志轮转、更新校验，以及沉浸模式配置、Blender 动图契约（96 帧 / 900×600 / 8s）、首尾循环无缝性、封面裁切、图标与毛玻璃不变量。
+覆盖：配置读写、久坐/视频/站立状态机、**读书模式专项测试（锁屏 / 离屏仍纯计时、提醒与推迟到期、手动暂停恢复重置、站立不告警、模式平滑切换、持久化）**、日志轮转、更新校验，以及沉浸模式配置、Blender 动图契约（96 帧 / 900×600 / 8s）、首尾循环无缝性、封面裁切、图标与毛玻璃不变量。共 **48 项**。
 
 ### 重新生成 Blender 篝火资产（可选）
 ```powershell
-D:\blender\blender.exe -b --factory-startup --python tools\blender\build_campfire.py
+powershell -ExecutionPolicy Bypass -File tools\blender\rebuild_campfire.ps1
 ```
-脚本会重建场景、保存 `.blend`、逐帧渲染并以后期处理生成 `campfire_loop.webp` / `campfire_poster.png` / `campfire_dusk.png`（以及预览 GIF）。工作帧位于 `build/campfire/` 或 `.tmp/campfire/`，不会进入运行时包。
+一键脚本会用 Blender 重建场景、保存 `.blend`、逐帧渲染并调用后期处理生成 `campfire_loop.webp` / `campfire_poster.png` / `campfire_dusk.png`（以及预览 GIF）。只重跑后期可加 `-PostOnly`；工作帧位于 `build/campfire/` 或 `.tmp/campfire/`，不会进入运行时包。
 
 ### 一键重新构建 Windows 安装包
 版本号统一在 [version.py](version.py) 中维护；构建脚本会自动把 `assets/ambient` 加入 PyInstaller 数据目录，并重新生成应用图标：
@@ -153,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File build_installer.ps1
 - **字体**：[Noto Serif SC 思源宋体](https://fonts.google.com/noto/specimen/Noto+Serif+SC)（OFL 1.1）用于标题与数字，系统优先加载并带中文衬线降级链；正文 Microsoft YaHei UI / Bahnschrift。
 - **氛围参考**：[Trail Wind – Camping Booking App UI](https://dribbble.com/shots/26076152-Camping-Mobile-App-UI)（深色户外营地、插画暖场、编辑式数据）；[Campfire Night · ShinUI](https://shinozaki.design/components/campfire-night)（火焰层次、火星、呼吸光晕、少量星点）。
 - **特效/动效参考**：[Flame Effect with Embers · CodePen](https://codepen.io/orange_code/pen/qBXLPPzP)（火焰与余烬生命周期）；[Ambient Flow](https://github.com/AgastyaTeja1/project-2026-06-28-ambient-flow)（极光/篝火氛围上的深色玻璃与克制流动感）。
-- **图标语言**：[Lucide Icons](https://lucide.dev/)（ISC）的圆角线性风格；实际 20 个图标由本项目在 `ui_kit.render_line_icon` 中用 Pillow 自绘。
+- **图标语言**：[Lucide Icons](https://lucide.dev/)（ISC）的圆角线性风格；实际 21 个图标由本项目在 `ui_kit.render_line_icon` 中用 Pillow 自绘。
 - **3D 制作**：[Blender](https://www.blender.org/) 5.3.1 + Eevee；篝火、木柴、石圈、松林、帐篷、星空、余烬与动效均为本项目原创建模渲染。
 
 完整色板、布局、动效与许可说明见 [`docs/DESIGN.md`](docs/DESIGN.md)。
@@ -167,9 +188,9 @@ standup-reminder/
 ├── main.py                     # 应用入口、单实例保护、后台采样与调度
 ├── version.py                  # 单一数据源版本号与 GitHub 发布元数据
 ├── updater.py                  # 内置检查更新、SHA-256 校验与一键下载升级
-├── config.py                   # 配置/今日统计持久化、immersive_mode 与开机自启
+├── config.py                   # 配置/今日统计持久化、immersive_mode / reading_mode 与开机自启
 ├── win_monitor.py              # Win32 键鼠、锁屏、WASAPI 音频与多显示器检测
-├── tracker.py                  # 久坐、看视频、离开重置与站立倒计时状态机
+├── tracker.py                  # 久坐、看视频、读书纯计时、离开重置与站立倒计时状态机
 ├── ambient.py                  # 篝火 WebP 按需解码、cover 裁切、静帧与离线降级
 ├── ui_kit.py                   # 夜营色板/字体链、自绘图标、表盘、毛玻璃与品牌徽章
 ├── dashboard.py                # 松间夜营主控面板、沉浸/赏火模式与即时生效设置

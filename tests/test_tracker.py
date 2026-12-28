@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,7 +13,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config import AppConfig, ConfigStore, DailyStats
-from tracker import ActivityKind, SitTracker, TrackerEvent, TrackerMode, format_duration_zh, format_mmss
+from tracker import (
+    ActivityKind,
+    SitTracker,
+    TrackerEvent,
+    TrackerMode,
+    TrackerViewState,
+    format_duration_zh,
+    format_mmss,
+)
 from win_monitor import MonitorSnapshot, SystemActivityMonitor, get_monitors
 
 
@@ -202,6 +211,267 @@ class TestSitTracker(unittest.TestCase):
         snap = SystemActivityMonitor().sample(AppConfig())
         self.assertIsInstance(snap, MonitorSnapshot)
         self.assertGreaterEqual(snap.idle_input_seconds, 0.0)
+
+
+class ReadingModeTests(unittest.TestCase):
+    """读书模式：纯计时，不依赖键鼠、视频、锁屏，也不做防偷懒暂停。"""
+
+    def _make_reading_tracker(self, **cfg_kwargs) -> SitTracker:
+        base = dict(
+            reading_mode=True,
+            sit_limit_minutes=40,
+            away_reset_seconds=60,
+            video_grace_seconds=10,
+            snooze_minutes=2,
+            stand_countdown_minutes=1,
+        )
+        base.update(cfg_kwargs)
+        cfg = AppConfig(**base).sanitize()
+        return SitTracker(cfg, DailyStats())
+
+    def test_times_stably_through_locked_idle_and_video_signals(self) -> None:
+        tracker = self._make_reading_tracker(away_reset_seconds=60)
+        locked = MonitorSnapshot(
+            idle_input_seconds=9999.0,
+            is_locked_or_away=True,
+            video_active=True,
+            video_reason="锁屏前的视频",
+        )
+        # 连续 70 秒锁屏（远超离开清零阈值）：仍按秒累计，绝不进入 LOCKED / IDLE。
+        for _ in range(70):
+            self.assertEqual(tracker.tick(locked, dt=1.0), [])
+            self.assertEqual(tracker.mode, TrackerMode.MONITORING)
+            self.assertEqual(tracker.activity, ActivityKind.READING)
+            self.assertEqual(tracker.activity_detail, "读书模式 · 纯计时")
+            self.assertEqual(tracker.away_seconds, 0.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 70.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 70.0)
+        self.assertAlmostEqual(tracker.stats.total_active_seconds, 70.0)
+        self.assertAlmostEqual(tracker.session_input_seconds, 0.0)
+        self.assertAlmostEqual(tracker.session_video_seconds, 0.0)
+        self.assertAlmostEqual(tracker.stats.input_seconds, 0.0)
+        self.assertAlmostEqual(tracker.stats.video_seconds, 0.0)
+        self.assertEqual(tracker.video_grace_remaining, 0.0)
+
+        # 无操作、视频播放、正常空闲三种信号都不影响读书计时。
+        for snap in (
+            MonitorSnapshot(idle_input_seconds=999.0, video_active=False),
+            MonitorSnapshot(idle_input_seconds=999.0, video_active=True, video_reason="正在播放"),
+            MonitorSnapshot(idle_input_seconds=0.0),
+        ):
+            for _ in range(10):
+                self.assertEqual(tracker.tick(snap, dt=1.0), [])
+            self.assertEqual(tracker.activity, ActivityKind.READING)
+            self.assertEqual(tracker.away_seconds, 0.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 100.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 100.0)
+        self.assertAlmostEqual(tracker.session_input_seconds, 0.0)
+        self.assertAlmostEqual(tracker.session_video_seconds, 0.0)
+
+    def test_fractional_dt_and_fractional_counters_are_accumulated(self) -> None:
+        tracker = self._make_reading_tracker(sit_limit_minutes=40)
+        idle = MonitorSnapshot(idle_input_seconds=500.0)
+        for _ in range(4):
+            tracker.tick(idle, dt=0.25)
+        self.assertAlmostEqual(tracker.sitting_seconds, 1.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 1.0)
+        self.assertAlmostEqual(tracker.stats.total_active_seconds, 1.0)
+
+    def test_alert_and_snooze_expire_by_pure_time(self) -> None:
+        tracker = self._make_reading_tracker(sit_limit_minutes=1, snooze_minutes=2)
+        locked = MonitorSnapshot(idle_input_seconds=999.0, is_locked_or_away=True, video_active=True)
+        for _ in range(59):
+            self.assertEqual(tracker.tick(locked, dt=1.0), [])
+        self.assertEqual(tracker.mode, TrackerMode.MONITORING)
+
+        events = tracker.tick(locked, dt=1.0)
+        self.assertIn(TrackerEvent.SHOW_ALERT, events)
+        self.assertEqual(tracker.mode, TrackerMode.ALERTING)
+        self.assertAlmostEqual(tracker.sitting_seconds, 60.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 60.0)
+
+        tracker.snooze(2)
+        self.assertEqual(tracker.mode, TrackerMode.SNOOZED)
+        self.assertAlmostEqual(tracker.snooze_remaining, 120.0)
+        # 推迟期间即使锁屏，也按纯时间倒计时；累计专注时长继续增长。
+        for _ in range(119):
+            self.assertEqual(tracker.tick(locked, dt=1.0), [])
+            self.assertEqual(tracker.mode, TrackerMode.SNOOZED)
+        self.assertAlmostEqual(tracker.snooze_remaining, 1.0)
+        events = tracker.tick(locked, dt=1.0)
+        self.assertIn(TrackerEvent.SHOW_ALERT, events)
+        self.assertEqual(tracker.mode, TrackerMode.ALERTING)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 180.0)
+        self.assertEqual(tracker.away_seconds, 0.0)
+        self.assertNotIn(TrackerEvent.AUTO_RESET_AWAY, events)
+
+    def test_manual_pause_resume_and_reset(self) -> None:
+        tracker = self._make_reading_tracker()
+        active = MonitorSnapshot(idle_input_seconds=0.2)
+        for _ in range(10):
+            tracker.tick(active, dt=1.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 10.0)
+
+        tracker.pause()
+        self.assertEqual(tracker.mode, TrackerMode.PAUSED)
+        self.assertEqual(tracker.activity, ActivityKind.PAUSED)
+        for _ in range(5):
+            self.assertEqual(tracker.tick(active, dt=1.0), [])
+        self.assertAlmostEqual(tracker.sitting_seconds, 10.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 10.0)
+
+        tracker.resume()
+        self.assertEqual(tracker.mode, TrackerMode.MONITORING)
+        self.assertEqual(tracker.activity, ActivityKind.READING)
+        tracker.tick(MonitorSnapshot(is_locked_or_away=True, idle_input_seconds=999.0), dt=1.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 11.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 11.0)
+
+        tracker.reset_sitting()
+        self.assertEqual(tracker.mode, TrackerMode.MONITORING)
+        self.assertEqual(tracker.activity, ActivityKind.READING)
+        self.assertAlmostEqual(tracker.sitting_seconds, 0.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 0.0)
+        self.assertAlmostEqual(tracker.session_input_seconds, 0.0)
+        self.assertAlmostEqual(tracker.session_video_seconds, 0.0)
+        self.assertEqual(tracker.away_seconds, 0.0)
+
+    def test_standing_countdown_is_pure_time_without_activity_warning(self) -> None:
+        tracker = self._make_reading_tracker(
+            stand_countdown_minutes=1, pause_countdown_on_activity=True
+        )
+        tracker.session_reading_seconds = 25.0
+        tracker.start_standing(1)
+        typing = MonitorSnapshot(idle_input_seconds=0.1)
+
+        events: list[TrackerEvent] = []
+        for _ in range(10):
+            events += tracker.tick(typing, dt=1.0)
+        self.assertNotIn(TrackerEvent.STANDING_ACTIVITY_WARNING, events)
+        self.assertFalse(tracker.standing_warning)
+        self.assertAlmostEqual(tracker.standing_remaining, 50.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 25.0)
+
+        # 即使锁屏或持续操作键鼠，倒计时也按 dt 一秒不差地推进。
+        locked = MonitorSnapshot(idle_input_seconds=0.0, is_locked_or_away=True)
+        for _ in range(49):
+            ev = tracker.tick(locked if _ % 2 else typing, dt=1.0)
+            self.assertNotIn(TrackerEvent.STANDING_ACTIVITY_WARNING, ev)
+            self.assertNotIn(TrackerEvent.COUNTDOWN_DONE, ev)
+        self.assertAlmostEqual(tracker.standing_remaining, 1.0)
+        events = tracker.tick(typing, dt=1.0)
+        self.assertIn(TrackerEvent.COUNTDOWN_DONE, events)
+        self.assertNotIn(TrackerEvent.STANDING_ACTIVITY_WARNING, events)
+        self.assertEqual(tracker.mode, TrackerMode.MONITORING)
+        self.assertEqual(tracker.activity, ActivityKind.READING)
+        self.assertEqual(tracker.stats.completed_breaks, 1)
+
+    def test_apply_config_switches_modes_smoothly(self) -> None:
+        cfg = AppConfig(
+            reading_mode=False,
+            sit_limit_minutes=40,
+            video_grace_seconds=10,
+            away_reset_seconds=60,
+        ).sanitize()
+        tracker = SitTracker(cfg, DailyStats())
+        active = MonitorSnapshot(idle_input_seconds=0.5)
+        for _ in range(100):
+            tracker.tick(active, dt=1.0)
+        tracker.tick(
+            MonitorSnapshot(idle_input_seconds=60.0, video_active=True, video_reason="视频播放 (test.exe)"),
+            dt=1.0,
+        )
+        tracker.tick(MonitorSnapshot(idle_input_seconds=70.0), dt=1.0)
+        self.assertEqual(tracker.activity, ActivityKind.VIDEO)
+        self.assertGreater(tracker.video_grace_remaining, 0.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 102.0)
+
+        # 常规 → 读书：清掉旧感知缓冲，但不清空已累计的久坐进度。
+        reading_cfg = AppConfig(
+            reading_mode=True,
+            sit_limit_minutes=40,
+            video_grace_seconds=10,
+            away_reset_seconds=60,
+        ).sanitize()
+        tracker.apply_config(reading_cfg)
+        self.assertTrue(tracker.reading_mode)
+        self.assertEqual(tracker.activity, ActivityKind.READING)
+        self.assertEqual(tracker.away_seconds, 0.0)
+        self.assertEqual(tracker.video_grace_remaining, 0.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 102.0)
+        for _ in range(5):
+            tracker.tick(MonitorSnapshot(idle_input_seconds=999.0, is_locked_or_away=True), dt=1.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 107.0)
+        self.assertAlmostEqual(tracker.session_reading_seconds, 5.0)
+
+        # 读书 → 常规：同样保留进度，重置离开与视频缓冲后恢复正常感知。
+        normal_cfg = AppConfig(
+            reading_mode=False,
+            sit_limit_minutes=40,
+            video_grace_seconds=10,
+            away_reset_seconds=60,
+        ).sanitize()
+        tracker.apply_config(normal_cfg)
+        self.assertFalse(tracker.reading_mode)
+        self.assertEqual(tracker.away_seconds, 0.0)
+        self.assertEqual(tracker.video_grace_remaining, 0.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 107.0)
+        tracker.tick(MonitorSnapshot(idle_input_seconds=999.0), dt=1.0)
+        self.assertEqual(tracker.activity, ActivityKind.IDLE)
+        self.assertAlmostEqual(tracker.away_seconds, 1.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 107.0)
+        tracker.tick(active, dt=1.0)
+        self.assertEqual(tracker.activity, ActivityKind.INPUT)
+        self.assertAlmostEqual(tracker.sitting_seconds, 108.0)
+
+    def test_switching_while_snoozed_keeps_snooze_countdown(self) -> None:
+        tracker = self._make_reading_tracker(snooze_minutes=3)
+        tracker.snooze(3)
+        tracker.tick(MonitorSnapshot(is_locked_or_away=True), dt=10.0)
+        tracker.tick(MonitorSnapshot(is_locked_or_away=True), dt=10.0)
+        self.assertAlmostEqual(tracker.snooze_remaining, 160.0)
+
+        cfg = AppConfig(snooze_minutes=3, reading_mode=False).sanitize()
+        tracker.apply_config(cfg)
+        self.assertEqual(tracker.mode, TrackerMode.SNOOZED)
+        self.assertAlmostEqual(tracker.snooze_remaining, 160.0)
+        self.assertAlmostEqual(tracker.sitting_seconds, 20.0)
+        self.assertEqual(tracker.away_seconds, 0.0)
+
+    def test_config_store_persists_reading_mode(self) -> None:
+        self.assertFalse(AppConfig().reading_mode)
+        self.assertIs(AppConfig().sanitize().reading_mode, False)
+        self.assertIs(AppConfig(reading_mode=1).sanitize().reading_mode, True)  # type: ignore[arg-type]
+        with tempfile.TemporaryDirectory() as td:
+            store = ConfigStore(Path(td))
+            store.save_config(AppConfig(reading_mode=True))
+            raw = json.loads(store.config_path.read_text(encoding="utf-8"))
+            self.assertIs(raw["reading_mode"], True)
+            self.assertTrue(store.load_config().reading_mode)
+            store.save_config(AppConfig(reading_mode=False))
+            self.assertFalse(store.load_config().reading_mode)
+
+            # 旧配置没有 reading_mode 字段时，应平滑迁移为关闭状态。
+            store.config_path.write_text(
+                json.dumps({"sit_limit_minutes": 45, "immersive_mode": False}), encoding="utf-8"
+            )
+            migrated = store.load_config()
+            self.assertFalse(migrated.reading_mode)
+            self.assertEqual(migrated.sit_limit_minutes, 45)
+
+    def test_snapshot_view_exposes_reading_fields_with_backward_compatible_defaults(self) -> None:
+        tracker = self._make_reading_tracker()
+        tracker.tick(MonitorSnapshot(is_locked_or_away=True), dt=12.0)
+        view = tracker.snapshot_view()
+        self.assertTrue(view.reading_mode)
+        self.assertAlmostEqual(view.session_reading_seconds, 12.0)
+        self.assertEqual(view.activity, ActivityKind.READING)
+
+        legacy = TrackerViewState(
+            TrackerMode.MONITORING, ActivityKind.IDLE, "暂时离开", 0, 2400, 0, 0, 0, 120, 0, 0, 0, 120, False
+        )
+        self.assertFalse(legacy.reading_mode)
+        self.assertAlmostEqual(legacy.session_reading_seconds, 0.0)
 
 
 if __name__ == "__main__":

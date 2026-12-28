@@ -99,6 +99,7 @@ class AppConfig:
     pause_countdown_on_activity: bool = False
     auto_check_updates: bool = True
     immersive_mode: bool = False
+    reading_mode: bool = False
     window_width: int = 1120
     window_height: int = 760
     max_log_total_mb: int = 5
@@ -120,6 +121,7 @@ class AppConfig:
         self.window_width = max(780, min(3840, int(self.window_width)))
         self.window_height = max(560, min(2160, int(self.window_height)))
         self.immersive_mode = bool(self.immersive_mode)
+        self.reading_mode = bool(self.reading_mode)
         self.max_log_total_mb = max(1, min(50, int(self.max_log_total_mb)))
         self.max_log_days = max(1, min(90, int(self.max_log_days)))
         self.ignored_music_processes = [

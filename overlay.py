@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import tkinter as tk
+from tkinter import font as tkfont
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
@@ -111,6 +112,65 @@ def _render_glass_pill(
             width=ss,
         )
     return ImageTk.PhotoImage(img.resize((int(width), int(height)), Image.Resampling.LANCZOS))
+
+
+def _measure_text(family: str, size: int, bold: bool, text: str) -> tuple[int, int]:
+    """用 Tk 实际字体测量文字的像素宽与行高，供倒计时自适应排版使用。"""
+    font = tkfont.Font(family=family, size=max(1, int(size)), weight="bold" if bold else "normal")
+    return int(font.measure(text)), int(font.metrics("linespace"))
+
+
+def _fit_countdown_layout(
+    dial_size: int, sc: float, tip_text: str
+) -> tuple[int, int, int, int, float, int]:
+    """找出能完整放进表盘内圈的倒计时字号，并返回数字/提示的排版尺寸。
+
+    返回 ``(timer_size, tip_size, widest_timer_w, timer_h, gap, tip_h)``。
+    以 ``88:88`` 作为最宽数字串来选字号，保证倒计时每秒变化时不会突然溢出。
+    """
+    ring_width = max(11, int(15 * sc))
+    inner_r = dial_size * 0.375 - ring_width / 2.0
+    usable_r = max(36.0, inner_r * 0.92)
+    gap = max(4.0, 6.0 * sc)
+    max_size = max(24, int(round(92 * sc)))
+    min_size = max(20, int(round(38 * sc)))
+    max_tip = max(9, int(round(14 * sc)))
+    min_tip = 8
+    timer_metrics = {
+        s: _measure_text(FONT_DISPLAY, s, True, "88:88") for s in range(min_size, max_size + 1)
+    }
+    tip_metrics = {
+        s: _measure_text(FONT_ZH, s, False, tip_text) for s in range(min_tip, max_tip + 1)
+    }
+    best: tuple[int, int, int, int, float, int] | None = None
+    best_score = -1.0
+    for size in range(max_size, min_size - 1, -1):
+        w, h = timer_metrics[size]
+        if w > usable_r * 1.86 or h > usable_r * 1.5:
+            continue
+        for tip_size in range(max_tip, min_tip - 1, -1):
+            tw, th = tip_metrics[tip_size]
+            if tw > usable_r * 1.86:
+                continue
+            block_h = h + gap + th
+            half = block_h / 2.0
+            # 整组文字在圆环内垂直居中：上下四个角都必须落在圆心安全圆内。
+            if (
+                math.hypot(w / 2.0, half) <= usable_r
+                and math.hypot(tw / 2.0, half) <= usable_r
+                and math.hypot(w / 2.0, block_h - half) <= usable_r
+            ):
+                score = size + 2.5 * tip_size
+                if score > best_score:
+                    best = (size, tip_size, w, h, gap, th)
+                    best_score = score
+                break
+    if best is not None:
+        return best
+    # 兜底：极端字体/尺寸下始终返回可绘制的一组数值，不让倒计时初始化失败。
+    w, h = timer_metrics[min_size]
+    _tw, th = tip_metrics[min_tip]
+    return min_size, min_tip, w, h, gap, th
 
 
 class _GlassCanvasButton:
@@ -355,7 +415,11 @@ class FullScreenOverlayManager:
         c.create_text(
             cx,
             badge_y,
-            text="松间夜营  ·  STAND UP & BREATHE",
+            text=(
+                "松间夜营  ·  读书模式  ·  READ & REST"
+                if view.reading_mode
+                else "松间夜营  ·  STAND UP & BREATHE"
+            ),
             fill=PALETTE["amber_text"],
             font=(FONT_ZH, int(12 * sc), "bold"),
         )
@@ -365,7 +429,11 @@ class FullScreenOverlayManager:
         c.create_text(
             cx,
             cy - 175 * sc,
-            text="站起来，去火边坐一会儿",
+            text=(
+                "合上书页，让肩颈歇一歇"
+                if view.reading_mode
+                else "站起来，去火边坐一会儿"
+            ),
             fill="#FFF4E2",
             font=(FONT_DISPLAY, int(51 * sc), "bold"),
         )
@@ -374,13 +442,25 @@ class FullScreenOverlayManager:
         c.create_text(
             cx,
             cy - 86 * sc,
-            text=f"你已经连续久坐 {sit_mins} 分钟",
+            text=(
+                f"你已经专注读了 {sit_mins} 分钟"
+                if view.reading_mode
+                else f"你已经连续久坐 {sit_mins} 分钟"
+            ),
             fill=PALETTE["amber_bright"],
             font=(FONT_ZH, int(24 * sc), "bold"),
         )
 
         # 本次构成玻璃标签条（操控电脑 / 观看视频）
         chips: list[tuple[str, str, str]] = []
+        if view.session_reading_seconds >= 15:
+            chips.append(
+                (
+                    f"读书专注  {format_duration_zh(view.session_reading_seconds)}",
+                    "#26311F",
+                    "#DCEBC6",
+                )
+            )
         if view.session_input_seconds >= 15:
             chips.append((f"操控电脑  {format_duration_zh(view.session_input_seconds)}", "#142923", "#B9DCC6"))
         if view.session_video_seconds >= 15:
@@ -388,7 +468,13 @@ class FullScreenOverlayManager:
         if view.snooze_count > 0:
             chips.append((f"已推迟 {view.snooze_count} 次", "#301E19", PALETTE["rose_text"]))
         if not chips:
-            chips.append(("持续专注用屏中 · 建议立即放松", "#18231E", PALETTE["text_secondary"]))
+            chips.append(
+                (
+                    "读书模式 · 纯计时" if view.reading_mode else "持续专注用屏中 · 建议立即放松",
+                    "#24301F" if view.reading_mode else "#18231E",
+                    "#DCEBC6" if view.reading_mode else PALETTE["text_secondary"],
+                )
+            )
 
         chip_y = cy - 22 * sc
         chip_w = 220 * sc
@@ -512,11 +598,20 @@ class FullScreenOverlayManager:
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
-                sw / 2, sh / 2 - 42 * ssc, text="站起来，去火边坐一会儿", fill="#FFF4E2",
+                sw / 2,
+                sh / 2 - 42 * ssc,
+                text="合上书页，让肩颈歇一歇" if view.reading_mode else "站起来，去火边坐一会儿",
+                fill="#FFF4E2",
                 font=(FONT_DISPLAY, int(52 * ssc), "bold"),
             )
             sc_canvas.create_text(
-                sw / 2, sh / 2 + 44 * ssc, text=f"已连续久坐 {sit_mins} 分钟 · 请在主屏幕开始倒计时",
+                sw / 2,
+                sh / 2 + 44 * ssc,
+                text=(
+                    f"已专注读书 {sit_mins} 分钟 · 请在主屏幕开始倒计时"
+                    if view.reading_mode
+                    else f"已连续久坐 {sit_mins} 分钟 · 请在主屏幕开始倒计时"
+                ),
                 fill=PALETTE["amber_text"], font=(FONT_ZH, int(22 * ssc), "bold"),
             )
 
@@ -562,7 +657,11 @@ class FullScreenOverlayManager:
         c.create_text(
             cx,
             cy - 325 * sc,
-            text="站立休息中  ·  STRETCH & BREATHE",
+            text=(
+                "读书休息中  ·  REST YOUR EYES"
+                if view.reading_mode
+                else "站立休息中  ·  STRETCH & BREATHE"
+            ),
             fill=PALETTE["jade_text"],
             font=(FONT_ZH, int(13 * sc), "bold"),
         )
@@ -570,6 +669,7 @@ class FullScreenOverlayManager:
         # 3x 超采样超大精密倒计时表盘
         self._dial_size = int(430 * sc)
         ring_cy = cy - 46 * sc
+        ring_width = max(11, int(15 * sc))
         halo = _render_soft_disc(int(self._dial_size * 1.12), (5, 11, 9), 188)
         c.create_image(cx, ring_cy, image=self._keep_img(ImageTk.PhotoImage(halo)))
         progress = view.standing_remaining / view.standing_target if view.standing_target > 0 else 0.0
@@ -580,7 +680,7 @@ class FullScreenOverlayManager:
             accent_hex=accent,
             bg_hex=None,
             track_hex="#2B4237",
-            ring_width=max(11, int(15 * sc)),
+            ring_width=ring_width,
             clockwise=False,
             show_ticks=True,
             glow_strength=1.15,
@@ -588,31 +688,49 @@ class FullScreenOverlayManager:
         self._dial_cache_key = (int(round(progress * 360)), accent)
         self._dial_item_id = c.create_image(cx, ring_cy, image=self._dial_img)
 
-        # 超大思源宋体数字（几米外清晰可读）
-        self._countdown_text_id = c.create_text(
-            cx,
-            ring_cy - 14 * sc,
-            text=format_mmss(view.standing_remaining),
-            fill="#FFF6E6",
-            font=(FONT_DISPLAY, int(92 * sc), "bold"),
-        )
+        # 思源宋体数字 + 目标提示：按 Tk 实际字体宽度测量，自动缩放到圆环内，
+        # 并作为一整组在圆环内垂直居中（小屏幕/高 DPI 都不会溢出或互相压叠）。
         target_min = max(1, int(round(view.standing_target / 60.0)))
         tip_title, _tip_body = self._tip
+        tip_text = f"目标站立 {target_min} 分钟  ·  {tip_title}"
+        (
+            timer_size,
+            tip_size,
+            _widest_w,
+            timer_h,
+            tip_gap,
+            tip_h,
+        ) = _fit_countdown_layout(self._dial_size, sc, tip_text)
+        self._countdown_font_size = timer_size
+        block_h = timer_h + tip_gap + tip_h
+        block_top = ring_cy - block_h / 2.0
+        self._countdown_text_id = c.create_text(
+            cx,
+            block_top + timer_h / 2.0,
+            text=format_mmss(view.standing_remaining),
+            fill="#FFF6E6",
+            font=(FONT_DISPLAY, timer_size, "bold"),
+        )
         c.create_text(
             cx,
-            ring_cy + 74 * sc,
-            text=f"目标站立 {target_min} 分钟  ·  {tip_title}",
+            block_top + timer_h + tip_gap + tip_h / 2.0,
+            text=tip_text,
             fill=PALETTE["jade_text"],
-            font=(FONT_ZH, int(14 * sc), "normal"),
+            font=(FONT_ZH, tip_size, "normal"),
         )
 
         # 防偷懒键鼠提示胶囊
         warn_y = cy + 204 * sc
-        warn_msg = (
-            "⚠ 检测到键鼠操作，倒计时已暂停，请先离开座位活动一下"
-            if pause_on_activity
-            else "⚠ 检测到键鼠操作，建议先离开座位好好放松两分钟哦"
-        )
+        if view.reading_mode:
+            # 读书模式是纯粹站立倒计时：不读取键鼠，也不出现防偷懒警告。
+            warn_msg = "读书模式 · 纯粹倒计时，不用再盯着键鼠操作"
+            pause_on_activity = False
+        else:
+            warn_msg = (
+                "⚠ 检测到键鼠操作，倒计时已暂停，请先离开座位活动一下"
+                if pause_on_activity
+                else "⚠ 检测到键鼠操作，建议先离开座位好好放松两分钟哦"
+            )
         warn_img = self._keep_img(
             _render_glass_pill(560 * sc, 42 * sc, int(14 * sc), "#2D2118", 238, "#B57B4A", 240)
         )
@@ -706,7 +824,9 @@ class FullScreenOverlayManager:
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
-                sw / 2, sh / 2 - 96 * ssc, text="站立休息倒计时",
+                sw / 2,
+                sh / 2 - 96 * ssc,
+                text="读书休息 · 站立倒计时" if view.reading_mode else "站立休息倒计时",
                 fill=PALETTE["jade_text"], font=(FONT_DISPLAY, int(30 * ssc), "bold"),
             )
             tid = sc_canvas.create_text(
@@ -750,7 +870,7 @@ class FullScreenOverlayManager:
         for (sc_canvas, _sw, _sh), tid in zip(self._secondary_canvases, self._secondary_countdown_ids):
             sc_canvas.itemconfigure(tid, text=mmss)
 
-    def show_complete(self, next_sit_minutes: int) -> None:
+    def show_complete(self, next_sit_minutes: int, reading_mode: bool = False) -> None:
         self._cancel_timers()
         self._stage = "complete"
         if not self._primary_canvas:
@@ -787,11 +907,20 @@ class FullScreenOverlayManager:
         )
 
         c.create_text(
-            cx, cy + 20 * sc, text="休息完成，身心都暖了起来", fill="#FFF4E2",
+            cx,
+            cy + 20 * sc,
+            text="这一章读完，身心都歇好了" if reading_mode else "休息完成，身心都暖了起来",
+            fill="#FFF4E2",
             font=(FONT_DISPLAY, int(43 * sc), "bold"),
         )
         c.create_text(
-            cx, cy + 94 * sc, text=f"已自动开启下一轮 {next_sit_minutes} 分钟节律监控",
+            cx,
+            cy + 94 * sc,
+            text=(
+                f"已自动开启下一轮 {next_sit_minutes} 分钟读书计时"
+                if reading_mode
+                else f"已自动开启下一轮 {next_sit_minutes} 分钟节律监控"
+            ),
             fill=PALETTE["jade_text"], font=(FONT_ZH, int(19 * sc), "normal"),
         )
         c.bind("<Button-1>", lambda _e: self.hide())
@@ -802,7 +931,7 @@ class FullScreenOverlayManager:
             sc_canvas.create_image(0, 0, anchor="nw", image=s_bg)
             ssc = max(0.75, min(1.45, sh / 1080.0))
             sc_canvas.create_text(
-                sw / 2, sh / 2, text="休息完成！",
+                sw / 2, sh / 2, text="读书休息完成！" if reading_mode else "休息完成！",
                 fill=PALETTE["jade_text"], font=(FONT_DISPLAY, int(54 * ssc), "bold"),
             )
 

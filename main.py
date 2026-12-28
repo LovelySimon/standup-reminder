@@ -49,6 +49,7 @@ class StandUpApp:
     ) -> None:
         self.store = ConfigStore()
         self.config = self.store.load_config()
+        self._reading_active = bool(self.config.reading_mode)
         if sit_override is not None and sit_override > 0:
             self.config.sit_limit_minutes = sit_override
 
@@ -116,6 +117,8 @@ class StandUpApp:
             on_exit=lambda: self._post_ui(self.quit),
             get_is_paused=lambda: self.tracker.mode == TrackerMode.PAUSED,
             get_is_autostart=is_autostart_enabled,
+            on_toggle_reading=lambda: self._post_ui(self._toggle_reading_from_tray),
+            get_is_reading=lambda: bool(self.config.reading_mode),
         )
 
         self._stop_event = threading.Event()
@@ -128,6 +131,7 @@ class StandUpApp:
         self._tray_hint_shown: bool = False
         self._last_tray_tip: str = ""
         self._last_tray_tip_time: float = 0.0
+        self._last_tray_state: tuple[TrackerMode, bool] | None = None
         self._available_release: ReleaseInfo | None = None
         self._checking_update: bool = False
         self._downloading_update: bool = False
@@ -142,10 +146,10 @@ class StandUpApp:
             pass
 
     def _sampler_loop(self) -> None:
-        """在独立后台线程轮询 Windows 键鼠与 WASAPI 音频，避免卡顿 UI（暂停时零采样开销）。"""
+        """轮询键鼠与 WASAPI 音频；暂停或读书模式下完全跳过采样，避免多余开销。"""
         monitor = SystemActivityMonitor()
         while not self._stop_event.is_set():
-            if self.tracker.mode != TrackerMode.PAUSED:
+            if self.tracker.mode != TrackerMode.PAUSED and not self.config.reading_mode:
                 try:
                     snap = monitor.sample(self.config)
                     with self._snapshot_lock:
@@ -276,23 +280,37 @@ class StandUpApp:
             self.root.iconify()
 
     def _on_save_config(self, new_cfg: AppConfig, autostart: bool) -> None:
+        reading_changed = self._reading_active != bool(new_cfg.reading_mode)
+        self._reading_active = bool(new_cfg.reading_mode)
         self.config = new_cfg
         self.store.save_config(new_cfg)
         self.tracker.apply_config(new_cfg)
+        if reading_changed:
+            # 清掉切换前最后一次采样，避免退出读书模式后沿用陈旧的键鼠/视频状态。
+            with self._snapshot_lock:
+                self._latest_snapshot = MonitorSnapshot()
+            self._last_tray_tip = ""
+            self._last_tray_state = None
         self.log_manager.update_limits(new_cfg.max_log_total_mb, new_cfg.max_log_days)
         set_autostart(autostart)
         log.info(
-            "配置已更新: 久坐阈值=%d分, 站立倒计时=%d分, 推迟=%d分, 离开重置=%d秒, 看视频检测=%s, 日志上限=%dMB/%d天, 开机自启=%s",
+            "配置已更新: 久坐阈值=%d分, 站立倒计时=%d分, 推迟=%d分, 离开重置=%d秒, 看视频检测=%s, "
+            "读书模式=%s, 当前读书计时=%.0f秒, 日志上限=%dMB/%d天, 开机自启=%s",
             new_cfg.sit_limit_minutes,
             new_cfg.stand_countdown_minutes,
             new_cfg.snooze_minutes,
             new_cfg.away_reset_seconds,
             new_cfg.detect_video,
+            new_cfg.reading_mode,
+            self.tracker.session_reading_seconds,
             new_cfg.max_log_total_mb,
             new_cfg.max_log_days,
             autostart,
         )
         self._refresh_ui()
+
+    def _toggle_reading_from_tray(self) -> None:
+        self.dashboard.set_reading_mode(not bool(self.config.reading_mode), announce=True)
 
     def _toggle_autostart_from_tray(self) -> None:
         new_state = not is_autostart_enabled()
@@ -301,7 +319,11 @@ class StandUpApp:
         log.info("通过托盘切换开机自启动: %s", new_state)
 
     def _trigger_alert_now(self) -> None:
-        log.info("手动触发大屏久坐提醒预览")
+        log.info(
+            "手动触发大屏久坐提醒预览 | 读书模式=%s | 本次读书计时=%.0f秒",
+            self.config.reading_mode,
+            self.tracker.session_reading_seconds,
+        )
         self.tracker.trigger_alert_now()
         view = self.tracker.snapshot_view()
         if self.config.play_sound:
@@ -390,20 +412,24 @@ class StandUpApp:
         cur_act = (view.activity, view.activity_detail)
         if cur_act != self._last_logged_activity:
             log.info(
-                "活动状态变更 -> %s (%s) | 本次已久坐 %s",
+                "活动状态变更 -> %s (%s) | 本次已久坐 %s | 读书模式=%s | 本次读书计时=%.0f秒",
                 view.activity.value,
                 view.activity_detail,
                 format_mmss(view.sitting_seconds),
+                view.reading_mode,
+                view.session_reading_seconds,
             )
             self._last_logged_activity = cur_act
 
         for ev in events:
             if ev == TrackerEvent.SHOW_ALERT:
                 log.info(
-                    "触发大屏久坐提醒: 累计 %s (操控 %.0f秒, 视频 %.0f秒)",
+                    "触发大屏久坐提醒: 累计 %s (操控 %.0f秒, 视频 %.0f秒, 读书 %.0f秒) | 读书模式=%s",
                     format_mmss(view.sitting_seconds),
                     view.session_input_seconds,
                     view.session_video_seconds,
+                    view.session_reading_seconds,
+                    view.reading_mode,
                 )
                 if self.config.play_sound:
                     play_alert_chime()
@@ -418,7 +444,10 @@ class StandUpApp:
                 if self.config.play_sound:
                     play_complete_chime()
                 self.store.save_stats(self.stats)
-                self.overlay.show_complete(self.config.sit_limit_minutes)
+                self.overlay.show_complete(
+                    self.config.sit_limit_minutes,
+                    reading_mode=bool(view.reading_mode),
+                )
             elif ev == TrackerEvent.AUTO_RESET_AWAY:
                 log.info("检测到离开电脑超过 %d 秒，自动清零本次久坐计时", self.config.away_reset_seconds)
 
@@ -450,12 +479,18 @@ class StandUpApp:
                 self.config.max_log_days,
             )
 
+        reading_tag = "读书模式 · 纯计时 | " if view.reading_mode else ""
         if view.mode == TrackerMode.PAUSED:
-            tip = f"{APP_TITLE} | 已暂停"
+            tip = f"{APP_TITLE} | {reading_tag}已暂停"
         elif view.mode == TrackerMode.STANDING:
-            tip = f"{APP_TITLE} | 站立倒计时 {format_mmss(view.standing_remaining)}"
+            tip = f"{APP_TITLE} | {reading_tag}站立倒计时 {format_mmss(view.standing_remaining)}"
         elif view.mode == TrackerMode.ALERTING:
-            tip = f"{APP_TITLE} | 该站起来活动啦！"
+            tip = f"{APP_TITLE} | {reading_tag}该站起来活动啦！"
+        elif view.reading_mode:
+            tip = (
+                f"{APP_TITLE} | 读书模式 · 纯计时 "
+                f"{format_mmss(view.sitting_seconds)}/{format_mmss(view.sit_limit_seconds)}"
+            )
         else:
             tip = (
                 f"{APP_TITLE} | {format_mmss(view.sitting_seconds)}"
@@ -463,24 +498,24 @@ class StandUpApp:
             )
         # 托盘提示节流：状态变化立即更新，常规计时每 5 秒同步一次，减少 Win32 IPC 频率
         now = time.monotonic()
-        mode_changed = (
-            not self._last_tray_tip
-            or tip.split("|")[0] != self._last_tray_tip.split("|")[0]
-            or view.mode in (TrackerMode.STANDING, TrackerMode.ALERTING, TrackerMode.PAUSED)
-        )
-        if tip != self._last_tray_tip and (mode_changed or (now - self._last_tray_tip_time) >= 5.0):
+        tray_state = (view.mode, bool(view.reading_mode))
+        state_changed = tray_state != self._last_tray_state
+        if tip != self._last_tray_tip and (state_changed or (now - self._last_tray_tip_time) >= 5.0):
             self._last_tray_tip = tip
             self._last_tray_tip_time = now
+            self._last_tray_state = tray_state
             self.tray.update_tooltip(tip)
 
     def run(self, test_alert_immediately: bool = False) -> None:
         monitors = get_monitors()
         log.info(
-            "久坐提醒助手 v%s 已启动 | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | 日志目录=%s (上限 %dMB / %d天)",
+            "久坐提醒助手 v%s 已启动 | 显示器=%d 块 | 久坐阈值=%d 分钟 | 默认站立=%d 分钟 | "
+            "读书模式=%s | 日志目录=%s (上限 %dMB / %d天)",
             APP_VERSION,
             len(monitors),
             self.config.sit_limit_minutes,
             self.config.stand_countdown_minutes,
+            self.config.reading_mode,
             self.log_manager.log_dir,
             self.config.max_log_total_mb,
             self.config.max_log_days,

@@ -33,7 +33,7 @@ from ui_kit import (
 ICON_NAMES = [
     "flame", "sparkles", "arrow_up", "pause", "play", "refresh", "reset",
     "maximize", "file", "tray", "power", "close", "check", "sliders",
-    "leaf", "shield", "moon", "clock", "pine", "chevron_down",
+    "leaf", "book", "shield", "moon", "clock", "pine", "chevron_down",
 ]
 
 

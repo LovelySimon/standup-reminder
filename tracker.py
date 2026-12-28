@@ -20,6 +20,7 @@ class TrackerMode(str, Enum):
 class ActivityKind(str, Enum):
     INPUT = "input"
     VIDEO = "video"
+    READING = "reading"
     IDLE = "idle"
     LOCKED = "locked"
     PAUSED = "paused"
@@ -48,6 +49,8 @@ class TrackerViewState:
     standing_remaining: float
     standing_target: float
     standing_warning: bool
+    reading_mode: bool = False
+    session_reading_seconds: float = 0.0
 
 
 class SitTracker:
@@ -64,6 +67,11 @@ class SitTracker:
         self.sitting_seconds: float = 0.0
         self.session_input_seconds: float = 0.0
         self.session_video_seconds: float = 0.0
+        self.reading_mode: bool = bool(getattr(config, "reading_mode", False))
+        self.session_reading_seconds: float = 0.0
+        if self.reading_mode:
+            self.activity = ActivityKind.READING
+            self.activity_detail = "读书模式 · 纯计时"
         self.away_seconds: float = 0.0
         self.video_grace_remaining: float = 0.0
         self._last_video_reason: str = ""
@@ -83,21 +91,48 @@ class SitTracker:
 
     def apply_config(self, config: AppConfig) -> None:
         self.config = config
+        self._sync_reading_mode()
+        if self.reading_mode and self.mode in (TrackerMode.MONITORING, TrackerMode.SNOOZED):
+            self.activity = ActivityKind.READING
+            self.activity_detail = "读书模式 · 纯计时"
         if self.mode != TrackerMode.STANDING:
             self.standing_target = float(config.stand_countdown_minutes * 60)
+
+    def _sync_reading_mode(self) -> None:
+        """同步读书模式开关；切换瞬间清掉旧感知状态，但保留已累计的久坐进度。"""
+        enabled = bool(getattr(self.config, "reading_mode", False))
+        if enabled == self.reading_mode:
+            return
+        self.reading_mode = enabled
+        self.away_seconds = 0.0
+        self.video_grace_remaining = 0.0
+        self._last_video_reason = ""
+        self._standing_cheat_seconds = 0.0
+        self.standing_warning = False
+        if self.mode in (TrackerMode.MONITORING, TrackerMode.SNOOZED):
+            if enabled:
+                self.activity = ActivityKind.READING
+                self.activity_detail = "读书模式 · 纯计时"
+            else:
+                self.activity = ActivityKind.IDLE
+                self.activity_detail = "已切换常规监控"
 
     def pause(self) -> None:
         if self.mode in (TrackerMode.MONITORING, TrackerMode.SNOOZED):
             self.mode = TrackerMode.PAUSED
             self.activity = ActivityKind.PAUSED
-            self.activity_detail = "监控已暂停"
+            self.activity_detail = "已暂停计时" if self.reading_mode else "监控已暂停"
 
     def resume(self) -> None:
         if self.mode == TrackerMode.PAUSED:
             self.mode = TrackerMode.MONITORING
             self.away_seconds = 0.0
-            self.activity = ActivityKind.IDLE
-            self.activity_detail = "已恢复监控"
+            if self.reading_mode:
+                self.activity = ActivityKind.READING
+                self.activity_detail = "读书模式 · 纯计时"
+            else:
+                self.activity = ActivityKind.IDLE
+                self.activity_detail = "已恢复监控"
 
     def toggle_pause(self) -> bool:
         if self.mode == TrackerMode.PAUSED:
@@ -110,6 +145,7 @@ class SitTracker:
         self.sitting_seconds = 0.0
         self.session_input_seconds = 0.0
         self.session_video_seconds = 0.0
+        self.session_reading_seconds = 0.0
         self.away_seconds = 0.0
         self.video_grace_remaining = 0.0
         self.snooze_remaining = 0.0
@@ -119,6 +155,9 @@ class SitTracker:
         self.standing_remaining = 0.0
         self.standing_elapsed = 0.0
         self.standing_warning = False
+        if self.reading_mode and self.mode == TrackerMode.MONITORING:
+            self.activity = ActivityKind.READING
+            self.activity_detail = "读书模式 · 纯计时"
 
     def trigger_alert_now(self) -> None:
         """手动立即触发大屏提醒（便于预览或主动休息）。"""
@@ -169,10 +208,11 @@ class SitTracker:
         """推进状态机 dt 秒并返回需要 UI 响应的事件列表。"""
         events: list[TrackerEvent] = []
         self.stats.ensure_today()
+        self._sync_reading_mode()
 
         if self.mode == TrackerMode.PAUSED:
             self.activity = ActivityKind.PAUSED
-            self.activity_detail = "监控已暂停"
+            self.activity_detail = "已暂停计时" if self.reading_mode else "监控已暂停"
             return events
 
         if self.mode == TrackerMode.ALERTING:
@@ -180,21 +220,26 @@ class SitTracker:
 
         if self.mode == TrackerMode.STANDING:
             self.standing_elapsed += dt
-            # 启动后给 4 秒缓冲，避免点击按钮后手刚离开鼠标误触发提醒
-            user_operating = (
-                not snap.is_locked_or_away
-                and self.standing_elapsed > 4.0
-                and snap.idle_input_seconds < 1.5
-            )
-            if user_operating:
-                self._standing_cheat_seconds += dt
-                if self._standing_cheat_seconds >= 3.0:
-                    if not self.standing_warning:
-                        events.append(TrackerEvent.STANDING_ACTIVITY_WARNING)
-                    self.standing_warning = True
-            else:
+            if self.reading_mode:
+                # 读书模式是纯粹倒计时：不读键鼠信号，不警告，也不因活动暂停。
                 self._standing_cheat_seconds = 0.0
                 self.standing_warning = False
+            else:
+                # 启动后给 4 秒缓冲，避免点击按钮后手刚离开鼠标误触发提醒
+                user_operating = (
+                    not snap.is_locked_or_away
+                    and self.standing_elapsed > 4.0
+                    and snap.idle_input_seconds < 1.5
+                )
+                if user_operating:
+                    self._standing_cheat_seconds += dt
+                    if self._standing_cheat_seconds >= 3.0:
+                        if not self.standing_warning:
+                            events.append(TrackerEvent.STANDING_ACTIVITY_WARNING)
+                        self.standing_warning = True
+                else:
+                    self._standing_cheat_seconds = 0.0
+                    self.standing_warning = False
 
             if not (self.standing_warning and self.config.pause_countdown_on_activity):
                 self.standing_remaining = max(0.0, self.standing_remaining - dt)
@@ -204,6 +249,26 @@ class SitTracker:
                 self.stats.total_break_seconds += self.standing_target
                 self.reset_sitting()
                 events.append(TrackerEvent.COUNTDOWN_DONE)
+            return events
+
+        if self.reading_mode:
+            # 读书模式 · 纯计时：忽略锁屏、空闲、视频与视频缓冲，绝不触发离开清零。
+            self.activity = ActivityKind.READING
+            self.activity_detail = "读书模式 · 纯计时"
+            self.away_seconds = 0.0
+            self.video_grace_remaining = 0.0
+            self.sitting_seconds += dt
+            self.session_reading_seconds += dt
+            self.stats.total_active_seconds += dt
+            if self.mode == TrackerMode.MONITORING:
+                if self.sitting_seconds >= self.sit_limit_seconds:
+                    self.mode = TrackerMode.ALERTING
+                    events.append(TrackerEvent.SHOW_ALERT)
+            elif self.mode == TrackerMode.SNOOZED:
+                self.snooze_remaining = max(0.0, self.snooze_remaining - dt)
+                if self.snooze_remaining <= 0.0:
+                    self.mode = TrackerMode.ALERTING
+                    events.append(TrackerEvent.SHOW_ALERT)
             return events
 
         # MONITORING 或 SNOOZED 状态：识别当前活动类型
@@ -273,6 +338,8 @@ class SitTracker:
             standing_remaining=self.standing_remaining,
             standing_target=self.standing_target,
             standing_warning=self.standing_warning,
+            reading_mode=self.reading_mode,
+            session_reading_seconds=self.session_reading_seconds,
         )
 
 

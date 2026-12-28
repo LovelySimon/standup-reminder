@@ -73,6 +73,7 @@ CMD_RESET = 1005
 CMD_AUTOSTART = 1006
 CMD_OPEN_LOGS = 1008
 CMD_CHECK_UPDATE = 1009
+CMD_TOGGLE_READING = 1010
 CMD_EXIT = 1007
 
 
@@ -233,6 +234,8 @@ class SystemTrayIcon:
         on_exit: Callable[[], None],
         get_is_paused: Callable[[], bool],
         get_is_autostart: Callable[[], bool],
+        on_toggle_reading: Callable[[], None] | None = None,
+        get_is_reading: Callable[[], bool] | None = None,
     ) -> None:
         self._icon_path = _ensure_tray_icon_file(icon_dir / "tray_icon.ico")
         self._on_open_dashboard = on_open_dashboard
@@ -246,6 +249,8 @@ class SystemTrayIcon:
         self._on_exit = on_exit
         self._get_is_paused = get_is_paused
         self._get_is_autostart = get_is_autostart
+        self._on_toggle_reading = on_toggle_reading or (lambda: None)
+        self._get_is_reading = get_is_reading or (lambda: False)
 
         self._hwnd: int = 0
         self._hicon: HICON = None
@@ -348,11 +353,18 @@ class SystemTrayIcon:
         try:
             paused = self._get_is_paused()
             autostart = self._get_is_autostart()
+            reading = bool(self._get_is_reading())
 
             user32.AppendMenuW(menu, MF_STRING, CMD_OPEN, "打开控制面板")
             user32.AppendMenuW(menu, MF_STRING, CMD_TEST_ALERT, "立即测试大屏提醒")
             user32.AppendMenuW(menu, MF_STRING, CMD_STAND_NOW, "立即开始站立倒计时")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(
+                menu,
+                MF_STRING | (MF_CHECKED if reading else MF_UNCHECKED),
+                CMD_TOGGLE_READING,
+                "读书模式（纯计时）",
+            )
             user32.AppendMenuW(
                 menu,
                 MF_STRING,
@@ -390,6 +402,8 @@ class SystemTrayIcon:
                 self._on_test_alert()
             elif cmd == CMD_STAND_NOW:
                 self._on_stand_now()
+            elif cmd == CMD_TOGGLE_READING:
+                self._on_toggle_reading()
             elif cmd == CMD_TOGGLE_PAUSE:
                 self._on_toggle_pause()
             elif cmd == CMD_RESET:

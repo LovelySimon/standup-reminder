@@ -373,6 +373,21 @@ def render_line_icon(
         line(outline, closed=False, caps=False)
         vein = _cubic_points((5.8, 18.6), (9.2, 14.4), (13.0, 10.6), (18.2, 5.8), n=16)
         line(vein, caps=False, width=max(1, lw - 1))
+    elif name == "book":
+        # 摊开的书：书脊居中，两侧书页带轻微弧度，内页短线提示阅读。
+        spine_top, spine_bottom = (12.0, 6.4), (12.0, 19.4)
+        left = _cubic_points(spine_top, (9.2, 4.8), (6.2, 4.6), (4.0, 5.7), n=12)
+        left += [(4.0, 18.2)]
+        left += _cubic_points((4.0, 18.2), (6.5, 17.2), (9.4, 17.6), spine_bottom, n=12)
+        right = _cubic_points(spine_top, (14.8, 4.8), (17.8, 4.6), (20.0, 5.7), n=12)
+        right += [(20.0, 18.2)]
+        right += _cubic_points((20.0, 18.2), (17.5, 17.2), (14.6, 17.6), spine_bottom, n=12)
+        line(left, caps=False)
+        line(right, caps=False)
+        line([spine_top, spine_bottom], width=max(1, lw - 1))
+        for dy in (0.0, 3.4):
+            line([(6.4, 9.0 + dy), (9.4, 9.8 + dy)], width=max(1, lw - 1), caps=False)
+            line([(14.6, 9.8 + dy), (17.6, 9.0 + dy)], width=max(1, lw - 1), caps=False)
     elif name == "shield":
         pts = _cubic_points((12, 3.1), (13.8, 4.2), (16.3, 5.0), (19.2, 5.8), n=8)
         pts += _cubic_points((19.2, 5.8), (19.4, 12.2), (17.5, 17.0), (12, 21.0), n=14)

@@ -81,6 +81,14 @@ BTN_IMMERSIVE_ACTIVE = dict(
     bg="#F0A05C", hover_bg="#FFB675", border="#FFD9B0", hover_border="#FFECD5",
     fg="#24140A", hover_fg="#1B0E07",
 )
+BTN_READING_IDLE = dict(
+    bg="#1A2A22", hover_bg="#24392E", border="#496856", hover_border="#7DA68C",
+    fg="#D7E7D3", hover_fg="#F4FAEA",
+)
+BTN_READING_ACTIVE = dict(
+    bg="#B8CFA1", hover_bg="#CBE0B4", border="#E7EFCD", hover_border="#F5F9E6",
+    fg="#1C2A1D", hover_fg="#132015",
+)
 BTN_TAB_ACTIVE = dict(
     bg="#2B2118", hover_bg="#382B1E", border="#8B6542", hover_border="#AC8054",
     fg="#FFD3A5", hover_fg="#FFE9D2",
@@ -361,6 +369,13 @@ class DashboardWindow:
         self._last_accent = PALETTE["amber"]
         self._last_input_sec = 0.0
         self._last_video_sec = 0.0
+        self._last_reading_sec = 0.0
+        self._last_sit_limit = float(config.sit_limit_minutes * 60)
+        self._last_standing_warning = False
+        self._view_reading = bool(getattr(config, "reading_mode", False))
+        self._last_view: TrackerViewState | None = None
+        self._last_stats: DailyStats | None = None
+        self._toast_avail = 220.0
         self._today_text = _today_cn()
 
         # ---- 图像缓存 ----
@@ -421,6 +436,7 @@ class DashboardWindow:
             self._w, self._h = pending_rect[2], pending_rect[3]
             self._style_button(self._btn_immersion, **BTN_IMMERSIVE_ACTIVE, icon="flame")
         self._sync_tab_visuals()
+        self._sync_reading_visuals()
         self._sync_controls_visual()
         self._apply_stage_content()
         if pending_rect is None:
@@ -618,6 +634,11 @@ class DashboardWindow:
             icon="flame", icon_size=15, icon_gap=6, font_size=10, bold=True,
             radius=17, **BTN_IMMERSIVE_IDLE,
         )
+        self._btn_reading = self._make_button(
+            "hdr_reading", "读书模式", self._toggle_reading_mode,
+            icon="book", icon_size=15, icon_gap=6, font_size=10, bold=True,
+            radius=17, **BTN_READING_IDLE,
+        )
         self._utility_buttons = [self._btn_check, self._btn_logs, self._btn_tray, self._btn_quit]
 
         # ---- 2. 可折叠更新横幅 ----
@@ -734,7 +755,7 @@ class DashboardWindow:
         # ---- 5. 右上：今日林间手记 ----
         self._id_stats_overline = c.create_text(
             0, 0, anchor="w", text=f"TODAY  ·  {self._today_text}", fill=PALETTE["gold"],
-            font=(FONT_ZH, 8, "normal"),
+            font=(FONT_ZH, 9, "normal"),
         )
         self._id_stats_title = c.create_text(
             0, 0, anchor="w", text="今日林间手记", fill=PALETTE["text_primary"],
@@ -742,7 +763,7 @@ class DashboardWindow:
         )
         self._id_break_total = c.create_text(
             0, 0, anchor="e", text=self._break_total_text, fill=PALETTE["jade_text"],
-            font=(FONT_ZH, 9),
+            font=(FONT_ZH, 10),
         )
 
         self._stat_defs = [
@@ -755,8 +776,8 @@ class DashboardWindow:
         self._stat_divs: list[int] = []
         for idx, (label, vcol, scol) in enumerate(self._stat_defs):
             tick = c.create_oval(0, 0, 1, 1, fill=scol, outline="")
-            val_id = c.create_text(0, 0, anchor="w", text=self._stat_vals[idx], fill=vcol, font=(FONT_DISPLAY, 20, "bold"))
-            lbl_id = c.create_text(0, 0, anchor="w", text=label, fill=PALETTE["text_muted"], font=(FONT_ZH, 8))
+            val_id = c.create_text(0, 0, anchor="w", text=self._stat_vals[idx], fill=vcol, font=(FONT_DISPLAY, 22, "bold"))
+            lbl_id = c.create_text(0, 0, anchor="w", text=label, fill=PALETTE["text_muted"], font=(FONT_ZH, 10))
             div = c.create_line(0, 0, 1, 0, fill="#293B31") if idx > 0 else -1
             self._stat_tiles.append((tick, val_id, lbl_id, div))
             if div != -1:
@@ -765,21 +786,21 @@ class DashboardWindow:
         # ---- 6. 右下：节律与感知 ----
         self._btn_tab_timing = self._make_button(
             "tab_timing", "计时规则", lambda: self._switch_tab("timing"),
-            icon="sliders", icon_size=12, icon_gap=6, font_size=9, bold=True, radius=11,
+            icon="sliders", icon_size=13, icon_gap=6, font_size=11, bold=True, radius=12,
             **BTN_TAB_ACTIVE,
         )
         self._btn_tab_prefs = self._make_button(
             "tab_prefs", "检测与偏好", lambda: self._switch_tab("prefs"),
-            icon="leaf", icon_size=12, icon_gap=6, font_size=9, radius=11,
+            icon="leaf", icon_size=13, icon_gap=6, font_size=11, bold=True, radius=12,
             **BTN_TAB_IDLE,
         )
         self._id_toast = c.create_text(
             0, 0, anchor="e", text="更改自动保存", fill=PALETTE["text_muted"],
-            font=(FONT_ZH, 8, "normal"),
+            font=(FONT_ZH, 10, "normal"),
         )
         self._id_log_info = c.create_text(
             0, 0, anchor="e", text=self._log_usage_text, fill=PALETTE["text_muted"],
-            font=(FONT_ZH, 7, "normal"),
+            font=(FONT_LATIN, 8, "normal"),
         )
 
         self._right_panel_ids: list[int] = [
@@ -811,10 +832,10 @@ class DashboardWindow:
         for idx, (t_str, s_str) in enumerate(timing_meta):
             num_id = c.create_text(
                 0, 0, anchor="w", text=f"{idx + 1:02d}", fill="#B98D5B",
-                font=(FONT_LATIN, 8, "normal"),
+                font=(FONT_LATIN, 10, "normal"),
             )
-            tid = c.create_text(0, 0, anchor="w", text=t_str, fill=PALETTE["text_primary"], font=(FONT_ZH, 10, "bold"))
-            sid = c.create_text(0, 0, anchor="w", text=s_str, fill=PALETTE["text_muted"], font=(FONT_ZH, 8))
+            tid = c.create_text(0, 0, anchor="w", text=t_str, fill=PALETTE["text_primary"], font=(FONT_ZH, 13, "bold"))
+            sid = c.create_text(0, 0, anchor="w", text=s_str, fill=PALETTE["text_muted"], font=(FONT_ZH, 10))
             div = c.create_line(0, 0, 1, 0, fill="#25372D") if idx < len(timing_meta) - 1 else None
             self._timing_rows.append((num_id, tid, sid, div))
             self._timing_ids.extend([num_id, tid, sid] + ([div] if div else []))
@@ -829,15 +850,16 @@ class DashboardWindow:
         for mins in (1, 2, 3, 5):
             btn = self._make_button(
                 f"stand_{mins}", f"{mins} 分", lambda m=mins: self._select_stand_minutes(m),
-                font_size=9, radius=11, **BTN_PILL_IDLE,
+                font_size=11, bold=True, radius=16, **BTN_PILL_IDLE,
             )
             self._stand_pills[mins] = btn
             self._timing_ids.extend(btn.all_ids())
 
-        # ---- Tab 2: 检测与偏好（7 行）----
+        # ---- Tab 2: 检测与偏好（8 行）----
         self._prefs_ids: list[int] = []
         self._pref_rows: list[tuple[str, int, int, int, int, int | None, int, int]] = []
         prefs_meta = [
+            ("reading_mode", "读书模式", "纯粹计时提醒，不监控键鼠操作与观看视频"),
             ("detect_video", "监控观看视频", "不动键鼠看视频时也累计久坐时间"),
             ("all_audio", "全部声音视为活跃", "包含网易云 / QQ 音乐 / Spotify 等播放"),
             ("play_sound", "提示音效", "大屏弹出和站立倒计时完成时轻声提示"),
@@ -848,14 +870,14 @@ class DashboardWindow:
         ]
         for idx, (key, t_str, s_str) in enumerate(prefs_meta):
             num_id = c.create_text(
-                0, 0, anchor="w", text=f"{idx + 1:02d}", fill="#B98D5B", font=(FONT_LATIN, 8, "normal")
+                0, 0, anchor="w", text=f"{idx + 1:02d}", fill="#B98D5B", font=(FONT_LATIN, 10, "normal")
             )
-            tid = c.create_text(0, 0, anchor="w", text=t_str, fill=PALETTE["text_primary"], font=(FONT_ZH, 9, "bold"))
-            sid = c.create_text(0, 0, anchor="w", text=s_str, fill=PALETTE["text_muted"], font=(FONT_ZH, 8))
+            tid = c.create_text(0, 0, anchor="w", text=t_str, fill=PALETTE["text_primary"], font=(FONT_ZH, 12, "bold"))
+            sid = c.create_text(0, 0, anchor="w", text=s_str, fill=PALETTE["text_muted"], font=(FONT_ZH, 10))
             div = c.create_line(0, 0, 1, 0, fill="#25372D") if idx < len(prefs_meta) - 1 else None
             tag = f"sw_{key}"
             track = c.create_polygon(
-                _rounded_rect_points(0, 0, 42, 22, 11),
+                _rounded_rect_points(0, 0, 46, 24, 12),
                 smooth=False, fill="#26372E", outline="#3A5043", width=1, tags=(tag,),
             )
             thumb = c.create_oval(0, 0, 1, 1, fill="#BEC6B5", outline="", tags=(tag,))
@@ -899,14 +921,14 @@ class DashboardWindow:
     ) -> tuple[_HitItem, int, _HitItem]:
         minus_btn = self._make_button(
             f"step_{key}_m", "−", lambda: on_delta(-1),
-            icon=None, font_size=12, bold=True, radius=15, **BTN_STEP,
+            icon=None, font_size=14, bold=True, radius=16, **BTN_STEP,
         )
         lbl = self.canvas.create_text(
-            0, 0, text="", fill=PALETTE["text_primary"], font=(FONT_DISPLAY, 12, "bold")
+            0, 0, text="", fill=PALETTE["text_primary"], font=(FONT_DISPLAY, 15, "bold")
         )
         plus_btn = self._make_button(
             f"step_{key}_p", "+", lambda: on_delta(1),
-            icon=None, font_size=12, bold=True, radius=15, **BTN_STEP,
+            icon=None, font_size=14, bold=True, radius=16, **BTN_STEP,
         )
         return minus_btn, lbl, plus_btn
 
@@ -1031,13 +1053,20 @@ class DashboardWindow:
             self.canvas.itemconfigure(it.text_id, state="hidden" if compact else "normal")
         self._apply_button_geometry(it)
 
-    def _button_width(self, it: _HitItem, *, compact: bool = False, min_width: float = 28.0) -> float:
+    def _button_width(
+        self,
+        it: _HitItem,
+        *,
+        compact: bool = False,
+        min_width: float = 28.0,
+        padding: float = 26.0,
+    ) -> float:
         icon_w = it.icon_size if it.icon else 0
         gap = it.icon_gap if (it.icon and not compact) else 0
         text_w = self._text_width(it.font_family, it.font_size, it.bold, it.text) if not compact else 0
         if compact:
             return max(min_width, icon_w + 20)
-        return max(min_width, icon_w + gap + text_w + 26)
+        return max(min_width, icon_w + gap + text_w + padding)
 
     def _apply_button_geometry(self, it: _HitItem) -> None:
         x1, y1, x2, y2 = it.box
@@ -1079,10 +1108,25 @@ class DashboardWindow:
 
     def _make_stepper_place(self, stepper: tuple[_HitItem, int, _HitItem], x2: float, cy: float) -> None:
         m_btn, lbl_id, p_btn = stepper
-        self._place_button(p_btn, x2 - 30, cy - 15, x2, cy + 15, 15)
         c = self.canvas
-        c.coords(lbl_id, x2 - 68, cy)
-        self._place_button(m_btn, x2 - 134, cy - 15, x2 - 104, cy + 15, 15)
+        diameter = 32.0
+        side_gap = 8.0
+        label_text = c.itemcget(lbl_id, "text")
+        c.itemconfigure(lbl_id, font=(FONT_DISPLAY, 15, "bold"))
+        label_w = max(54.0, self._text_width(FONT_DISPLAY, 15, True, label_text) + 10.0)
+        plus_x1 = x2 - diameter
+        label_cx = plus_x1 - side_gap - label_w / 2.0
+        minus_x2 = plus_x1 - side_gap - label_w - side_gap
+        self._place_button(p_btn, plus_x1, cy - diameter / 2.0, x2, cy + diameter / 2.0, diameter / 2.0)
+        c.coords(lbl_id, label_cx, cy)
+        self._place_button(
+            m_btn,
+            minus_x2 - diameter,
+            cy - diameter / 2.0,
+            minus_x2,
+            cy + diameter / 2.0,
+            diameter / 2.0,
+        )
 
     # =========================================================================
     # 面板与背景
@@ -1305,11 +1349,16 @@ class DashboardWindow:
             lx1, lx2 = pad, pad + left_w
             rx1, rx2 = lx2 + gap, w - pad
         body_h = max(120, body_bot - body_top)
-        grid2_stats = (not focus) and right_w < 470
+        # 「今日林间手记」在放大字号后需要更多横向空间：窄于 560px 时改用 2×2 数据格；
+        # 纵向高度随窗口档位调整，为 22/19pt 数值与 10pt 标签留足上下留白。
+        grid2_stats = (not focus) and right_w < 560
         if grid2_stats:
-            stats_h = 148
+            # 最小窗口只有 560px 高，2×2 数据格压紧到刚好容纳 19pt 数值 + 10pt 标签。
+            stats_h = 182 if compact else 188
+        elif compact:
+            stats_h = 152
         else:
-            stats_h = 156 if body_h >= 540 else (140 if body_h >= 450 else 120)
+            stats_h = 182 if body_h >= 700 else 166
         return dict(
             pad=pad, compact=compact, hdr_cy=hdr_cy, banner_y1=by1, banner_y2=by2,
             body_top=body_top, body_bot=body_bot, body_h=body_h, body_w=body_w, gap=gap,
@@ -1342,8 +1391,10 @@ class DashboardWindow:
             c.itemconfigure(self._id_title, font=(FONT_DISPLAY, 21, "bold"))
             c.coords(self._id_subtitle, pad + 50, hdr_cy + 13)
 
-        # 工具按钮从右向左排布；窄窗口自动收起文字只留图标
-        util_compact = w < 1040 or compact
+        # 工具按钮从右向左排布；宽度不足时先收起工具文字，再收起副标题，保证标题/
+        # 读书模式/沉浸模式两个主角药丸与状态胶囊始终有独立空间。
+        util_compact = w < 1080 or compact
+        util_gap = 6.0 if w < 900 else 7.0
         rx = w - pad
         for it, text_now in (
             (self._btn_quit, "退出"),
@@ -1357,26 +1408,53 @@ class DashboardWindow:
             self._set_button_compact(it, util_compact)
             bw = 34.0 if util_compact else self._button_width(it, compact=False)
             self._place_button(it, rx - bw, hdr_cy - 15, rx, hdr_cy + 15, 15)
-            rx -= bw + 7
+            rx -= bw + util_gap
 
-        # 沉浸按钮永远保留文案，是本次改版的主角入口
+        # 两个主角药丸永远保留文案；极窄窗口稍微收紧内边距以给状态胶囊留位。
+        header_padding = 22.0 if w < 900 else 26.0
         imm_text = "退出沉浸" if self._immersive else "沉浸模式"
         if self._btn_immersion.text != imm_text:
             self._set_button_text(self._btn_immersion, imm_text)
-        imm_w = max(96.0, self._button_width(self._btn_immersion))
+        imm_w = max(92.0, self._button_width(self._btn_immersion, padding=header_padding))
         imm_h = 34.0
         self._place_button(
             self._btn_immersion, rx - imm_w, hdr_cy - imm_h / 2, rx, hdr_cy + imm_h / 2, 17
         )
-        rx -= imm_w + 9
+        rx -= imm_w + 8.0
 
-        # 品牌与状态胶囊（为较长的副标题留出空间，避免重叠）
+        # 读书模式：位于「沉浸模式」左侧的快捷药丸；激活时以暖苔藓绿高亮。
+        if self._btn_reading.text != "读书模式":
+            self._set_button_text(self._btn_reading, "读书模式", icon="book")
+        reading_w = max(92.0, self._button_width(self._btn_reading, padding=header_padding))
+        self._place_button(
+            self._btn_reading, rx - reading_w, hdr_cy - imm_h / 2, rx, hdr_cy + imm_h / 2, 17
+        )
+        rx -= reading_w + 8.0
+
+        # 品牌与状态胶囊：默认同时显示副标题；当与右侧药丸/状态胶囊不再兼容时，
+        # 只隐藏副标题，主标题、状态胶囊与所有按钮仍完整保留。
         title_w = self._text_width(FONT_DISPLAY, 18 if compact else 21, True, "久坐提醒助手")
         sub_w = self._text_width(
             FONT_ZH, 8, False, f"PINEWOOD NIGHTS  ·  山野夜营  ·  v{APP_VERSION}"
         )
-        sx1 = pad + 48 + max(title_w, sub_w) + (18 if not compact else 14)
-        est_sw = min(max(86.0, self._text_width(FONT_ZH, 9, True, self._status_text) + 42.0), max(84.0, rx - sx1 - 10.0))
+        sx1_full = pad + 48 + max(title_w, sub_w) + (18 if not compact else 14)
+        sx1_title = pad + 48 + title_w + (12 if compact else 14)
+        needed_sw = max(86.0, self._text_width(FONT_ZH, 9, True, self._status_text) + 42.0)
+        show_subtitle = (not compact) and (sx1_full + needed_sw + 8.0 <= rx)
+        sx1 = sx1_full if show_subtitle else sx1_title
+        c.itemconfigure(self._id_subtitle, state="normal" if show_subtitle else "hidden")
+        max_sw = max(84.0, rx - sx1 - 8.0)
+        est_sw = min(needed_sw, max_sw)
+        # 极长状态（例如很长的视频窗口标题）在胶囊内以省略号收尾，绝不压到左侧按钮。
+        shown_status = self._status_text
+        if needed_sw > est_sw + 0.5:
+            budget = max(24.0, est_sw - 42.0)
+            while shown_status and self._text_width(FONT_ZH, 9, True, shown_status + "…") > budget:
+                shown_status = shown_status[:-1]
+            shown_status = (shown_status + "…") if shown_status else ""
+        if c.itemcget(self._id_status_txt, "text") != shown_status:
+            c.itemconfigure(self._id_status_txt, text=shown_status)
+        c.itemconfigure(self._id_status_txt, font=(FONT_ZH, 9, "bold"))
         self._place_poly(self._id_status_bg, sx1, hdr_cy - 14, sx1 + est_sw, hdr_cy + 14, 14)
         halo_x = sx1 + 16
         c.coords(self._id_status_halo, halo_x - 6, hdr_cy - 6, halo_x + 6, hdr_cy + 6)
@@ -1417,73 +1495,150 @@ class DashboardWindow:
             # -- 今日手记 --
             inner_x1, inner_x2 = rx1 + 22, rx2 - 22
             inner_w = inner_x2 - inner_x1
-            grid2 = m["right_w"] < 470
-            c.itemconfigure(self._id_stats_overline, font=(FONT_ZH, 7 if grid2 else (8 if not compact else 7), "normal"))
-            c.itemconfigure(self._id_stats_title, font=(FONT_DISPLAY, 15 if grid2 else (16 if not compact else 15), "bold"))
-            c.itemconfigure(self._id_break_total, font=(FONT_ZH, 8 if (grid2 or compact) else 9))
-            over_dy = 14 if grid2 else (15 if compact else 19)
-            title_dy = 34 if grid2 else (35 if compact else 42)
+            grid2 = m["right_w"] < 560
+            c.itemconfigure(self._id_stats_overline, font=(FONT_ZH, 9, "normal"))
+            c.itemconfigure(
+                self._id_stats_title,
+                font=(FONT_DISPLAY, 15 if (grid2 or compact) else 16, "bold"),
+            )
+            c.itemconfigure(self._id_break_total, font=(FONT_ZH, 10, "normal"))
+            if grid2:
+                # 2×2 编辑式数据格：数值 19pt、标签 10pt，两行之间留出呼吸空间。
+                if stats_h < 188:
+                    over_dy, title_dy = 15.0, 38.0
+                    grid_values_y = (77.0, 137.0)
+                    grid_labels_y = (107.0, 167.0)
+                else:
+                    over_dy, title_dy = 16.0, 40.0
+                    grid_values_y = (81.0, 142.0)
+                    grid_labels_y = (111.0, 172.0)
+            elif compact:
+                over_dy, title_dy = 15.0, 40.0
+                value_y, label_y = 82.0, 123.0
+            elif stats_h >= 180:
+                over_dy, title_dy = 20.0, 48.0
+                value_y, label_y = 96.0, 139.0
+            else:
+                over_dy, title_dy = 19.0, 45.0
+                value_y, label_y = 88.0, 128.0
             c.coords(self._id_stats_overline, rx1 + 22, st_y1 + over_dy)
             c.coords(self._id_stats_title, rx1 + 22, st_y1 + title_dy)
             c.coords(self._id_break_total, rx2 - 22, st_y1 + title_dy)
 
             if grid2:
-                # 窄窗口（< 920px 左右）改成 2×2 编辑式数据格，避免数字相互挤压
                 cell_gap = 18.0
                 cell_w = (inner_w - cell_gap) / 2.0
                 for idx, (tick, val_id, lbl_id, div) in enumerate(self._stat_tiles):
                     col, row = idx % 2, idx // 2
                     tx1 = inner_x1 + col * (cell_w + cell_gap)
-                    base_y = st_y1 + (47 + row * 46)
-                    c.coords(tick, tx1, base_y, tx1 + 6, base_y + 6)
-                    c.coords(val_id, tx1, base_y + 16)
-                    c.coords(lbl_id, tx1, base_y + 37)
+                    vy = st_y1 + grid_values_y[row]
+                    ly = st_y1 + grid_labels_y[row]
+                    c.coords(tick, tx1, ly - 3, tx1 + 6, ly + 3)
+                    c.coords(val_id, tx1, vy)
+                    c.coords(lbl_id, tx1 + 13, ly)
                     c.itemconfigure(val_id, font=(FONT_DISPLAY, 19, "bold"))
-                    c.itemconfigure(lbl_id, font=(FONT_ZH, 8))
+                    c.itemconfigure(lbl_id, font=(FONT_ZH, 10))
                     if div != -1:
                         c.itemconfigure(div, state="hidden")
                 for div in self._stat_divs:
                     c.itemconfigure(div, state="hidden")
             else:
                 tile_w = inner_w / 4.0
-                if compact or inner_w < 390:
-                    val_size, lbl_y, val_y, tick_y = 17, 86, 65, 49
-                else:
-                    val_size = 20 if tile_w >= 112 else 18
-                    lbl_y, val_y, tick_y = 114, 88, 72
                 for idx, (tick, val_id, lbl_id, div) in enumerate(self._stat_tiles):
                     tx1 = inner_x1 + idx * tile_w
-                    tcx = tx1 + 3
-                    c.coords(tick, tcx - 3, st_y1 + tick_y - 3, tcx + 3, st_y1 + tick_y + 3)
-                    c.coords(val_id, tx1, st_y1 + val_y)
-                    c.coords(lbl_id, tx1, st_y1 + lbl_y)
+                    # 四列时优先保持 22pt；若当日数字较长，按实际文字宽度
+                    # 逐级回退到 21/20/19pt，绝不越过本列或与分隔线相撞。
+                    val_size = 19
+                    for candidate in (22, 21, 20, 19):
+                        if self._text_width(
+                            FONT_DISPLAY, candidate, True, self._stat_vals[idx]
+                        ) <= tile_w - 7.0:
+                            val_size = candidate
+                            break
+                    c.coords(tick, tx1, st_y1 + label_y - 3, tx1 + 6, st_y1 + label_y + 3)
+                    c.coords(val_id, tx1, st_y1 + value_y)
+                    c.coords(lbl_id, tx1 + 13, st_y1 + label_y)
                     c.itemconfigure(val_id, font=(FONT_DISPLAY, val_size, "bold"))
-                    c.itemconfigure(lbl_id, font=(FONT_ZH, 8))
+                    c.itemconfigure(lbl_id, font=(FONT_ZH, 10))
                     if div != -1:
-                        c.coords(div, tx1 - 10, st_y1 + (tick_y + 2), tx1 - 10, st_y1 + lbl_y + 8)
+                        c.coords(
+                            div,
+                            tx1 - 10,
+                            st_y1 + title_dy + 18,
+                            tx1 - 10,
+                            st_y1 + label_y + 10,
+                        )
                         c.itemconfigure(div, state="normal")
 
             # -- 设置卡：tabs、toast、log --
-            tab_y1, tab_y2 = cfg_y1 + 15, cfg_y1 + 45
-            self._place_button(self._btn_tab_timing, rx1 + 20, tab_y1, rx1 + 122, tab_y2, 11)
-            self._place_button(self._btn_tab_prefs, rx1 + 130, tab_y1, rx1 + 240, tab_y2, 11)
+            tab_top = 4.0 if compact else 14.0
+            tab_h = 28.0 if compact else 34.0
+            tab_y1, tab_y2 = cfg_y1 + tab_top, cfg_y1 + tab_top + tab_h
+            tab_x = rx1 + 20.0
+            tab_pad = 24.0
+            timing_tab_w = max(96.0, self._button_width(self._btn_tab_timing, padding=tab_pad))
+            prefs_tab_w = max(96.0, self._button_width(self._btn_tab_prefs, padding=tab_pad))
+            self._place_button(
+                self._btn_tab_timing, tab_x, tab_y1, tab_x + timing_tab_w, tab_y2, tab_h / 2.0
+            )
+            prefs_x = tab_x + timing_tab_w + 8.0
+            self._place_button(
+                self._btn_tab_prefs, prefs_x, tab_y1, prefs_x + prefs_tab_w, tab_y2, tab_h / 2.0
+            )
             c.coords(self._id_toast, rx2 - 20, (tab_y1 + tab_y2) / 2.0)
-            c.coords(self._id_log_info, rx2 - 20, cfg_y2 - 14)
+            c.itemconfigure(self._id_toast, font=(FONT_ZH, 10, "normal"))
+            log_y = cfg_y2 - (12.0 if compact else 13.0)
+            c.coords(self._id_log_info, rx2 - 20, log_y)
+            c.itemconfigure(self._id_log_info, font=(FONT_ZH, 8, "normal"))
+            # toast 最多可用的横向像素：由实际 Tab 宽度推导，窗口缩放后随之收紧。
+            self._toast_avail = max(40.0, rx2 - 20 - (prefs_x + prefs_tab_w) - 12.0)
 
-            rows_top = tab_y2 + 10
-            rows_bot = cfg_y2 - 28
-            rows_h = max(90, rows_bot - rows_top)
+            rows_top = tab_y2 + (4.0 if compact else 10.0)
+            rows_bot = cfg_y2 - (22.0 if compact else 25.0)
+            rows_h = max(80.0, rows_bot - rows_top)
             ix1, ix2 = rx1 + 20, rx2 - 20
-            show_desc = (not compact) and m["right_w"] >= 500
+            # 计时说明只有在「标题/说明 + 控件」都能舒适放下时才显示；
+            # 1040/1000px 等中等宽度窗口隐藏说明，而不是让说明撞到步进器或胶囊。
+            nominal_pill_w = max(
+                50.0,
+                min(
+                    54.0,
+                    max(
+                        self._button_width(pb, padding=24.0)
+                        for pb in self._stand_pills.values()
+                    ),
+                ),
+            )
+            nominal_pills_total = 4.0 * nominal_pill_w + 3.0 * 4.0
+            stepper_totals = []
+            for m_btn, lbl_id, p_btn in (self._step_sit, self._step_snooze, self._step_away):
+                label_w = max(
+                    54.0,
+                    self._text_width(FONT_DISPLAY, 15, True, c.itemcget(lbl_id, "text")) + 10.0,
+                )
+                stepper_totals.append(2.0 * 32.0 + 2.0 * 8.0 + label_w)
+            widest_desc = max(
+                self._text_width(FONT_ZH, 10, False, c.itemcget(sid, "text"))
+                for _num, _tid, sid, _div in self._timing_rows
+            )
+            desc_room = (
+                m["right_w"] - 40.0 - 22.0 - max(nominal_pills_total, *stepper_totals) - widest_desc
+            )
+            show_desc = (not compact) and desc_room >= 8.0
 
             # Tab 1: 计时规则
             step_h = rows_h / 4.0
             for idx, (num_id, tid, sid, div) in enumerate(self._timing_rows):
                 ry_top = rows_top + idx * step_h
                 rcy = ry_top + step_h / 2.0
-                c.coords(num_id, ix1, rcy - 8)
-                c.coords(tid, ix1 + 22, rcy - 8 if show_desc else rcy)
-                c.coords(sid, ix1 + 22, rcy + 9)
+                c.itemconfigure(num_id, font=(FONT_LATIN, 10, "normal"))
+                c.itemconfigure(tid, font=(FONT_ZH, 13, "bold"))
+                c.itemconfigure(sid, font=(FONT_ZH, 10))
+                title_y = rcy - 12.0 if show_desc else rcy
+                sub_y = rcy + 12.0
+                c.coords(num_id, ix1, title_y)
+                c.coords(tid, ix1 + 22, title_y)
+                c.coords(sid, ix1 + 22, sub_y)
                 c.itemconfigure(
                     sid,
                     state="normal" if (show_desc and self._tab == "timing" and not self._focus_timer_mode) else "hidden",
@@ -1491,33 +1646,57 @@ class DashboardWindow:
                 if div is not None:
                     c.coords(div, ix1, ry_top + step_h, ix2, ry_top + step_h)
                 if idx == 1:
+                    # 默认站立胶囊：11pt 粗体、32px 高；按实际宽度取 50–54px，
+                    # 若窄窗口中标题与胶囊空间吃紧，则先收胶囊，绝不压到标题。
+                    pill_gap = 4.0
+                    pill_h = 32.0
+                    pill_w = nominal_pill_w
+                    title_end = ix1 + 22 + self._text_width(
+                        FONT_ZH, 13, True, "默认站立倒计时"
+                    )
+                    avail = ix2 - title_end - 8.0 - 3.0 * pill_gap
+                    if avail < 4.0 * pill_w:
+                        pill_gap = 3.0
+                        avail = ix2 - title_end - 8.0 - 3.0 * pill_gap
+                        pill_w = min(pill_w, max(44.0, avail / 4.0))
                     px = ix2
-                    pill_w = 40.0 if compact else 42.0
                     for mins in (5, 3, 2, 1):
                         pb = self._stand_pills[mins]
-                        self._place_button(pb, px - pill_w, rcy - 14, px, rcy + 14, 11)
-                        px -= pill_w + 5
+                        self._place_button(
+                            pb, px - pill_w, rcy - pill_h / 2.0, px, rcy + pill_h / 2.0, pill_h / 2.0
+                        )
+                        px -= pill_w + pill_gap
                 else:
                     stepper = {0: self._step_sit, 2: self._step_snooze, 3: self._step_away}[idx]
                     self._make_stepper_place(stepper, ix2, rcy)
 
             # Tab 2: 偏好开关
-            pref_h = rows_h / 7.0
-            show_sub = pref_h >= 33 and m["right_w"] >= 470
+            pref_h = rows_h / float(len(self._pref_rows))
+            show_sub = (not compact) and pref_h >= 42.0 and m["right_w"] >= 500
+            pref_title_size = 12 if pref_h >= 38.0 else 11
+            sw_w = 46.0
+            sw_h = 24.0 if pref_h >= 29.0 else (22.0 if pref_h >= 25.0 else 20.0)
+            sw_pad = (sw_h - (18.0 if sw_h >= 24.0 else 16.0)) / 2.0
+            thumb_d = sw_h - 2.0 * sw_pad
             for idx, (key, num_id, tid, sid, track, div, _track_unused, thumb) in enumerate(self._pref_rows):
                 ry_top = rows_top + idx * pref_h
                 rcy = ry_top + pref_h / 2.0
-                c.coords(num_id, ix1, rcy - 7 if show_sub else rcy)
-                c.coords(tid, ix1 + 22, rcy - 7 if show_sub else rcy)
-                c.coords(sid, ix1 + 22, rcy + 9)
+                title_y = rcy - 11.0 if show_sub else rcy
+                sub_y = rcy + 11.0
+                c.coords(num_id, ix1, title_y)
+                c.coords(tid, ix1 + 22, title_y)
+                c.coords(sid, ix1 + 22, sub_y)
+                c.itemconfigure(num_id, font=(FONT_LATIN, 10, "normal"))
+                c.itemconfigure(tid, font=(FONT_ZH, pref_title_size, "bold"))
+                c.itemconfigure(sid, font=(FONT_ZH, 10))
                 c.itemconfigure(sid, state="normal" if (show_sub and self._tab == "prefs") else "hidden")
                 if div is not None:
                     c.coords(div, ix1, ry_top + pref_h, ix2, ry_top + pref_h)
-                sw_x1, sw_y1, sw_x2, sw_y2 = ix2 - 44, rcy - 11, ix2, rcy + 11
-                self._place_poly(track, sw_x1, sw_y1, sw_x2, sw_y2, 11)
+                sw_x1, sw_y1, sw_x2, sw_y2 = ix2 - sw_w, rcy - sw_h / 2.0, ix2, rcy + sw_h / 2.0
+                self._place_poly(track, sw_x1, sw_y1, sw_x2, sw_y2, sw_h / 2.0)
                 is_on = self._get_pref_value(key)
-                tx = (sw_x2 - 19) if is_on else (sw_x1 + 3)
-                c.coords(thumb, tx, sw_y1 + 3, tx + 16, sw_y1 + 19)
+                tx = (sw_x2 - sw_pad - thumb_d) if is_on else (sw_x1 + sw_pad)
+                c.coords(thumb, tx, sw_y1 + sw_pad, tx + thumb_d, sw_y1 + sw_pad + thumb_d)
         else:
             # 专注模式：只保留大计时牌，隐藏右侧全部内容
             pass
@@ -1694,6 +1873,28 @@ class DashboardWindow:
             return
         y1, y2 = y - bar_h / 2.0, y + bar_h / 2.0
         self._place_poly(self._id_ratio_bg, x1, y1, x2, y2, bar_h / 2.0)
+        if self._view_reading:
+            # 读书模式：不展示操控/视频构成，改为一条苔藓绿的「读书专注」进度条。
+            c.itemconfigure(self._id_ratio_bg, state="normal")
+            c.itemconfigure(self._id_ratio_vid, state="hidden")
+            c.itemconfigure(self._id_ratio_in, fill="#BFD59F")
+            ratio = max(0.0, min(1.0, self._last_reading_sec / max(1.0, self._last_sit_limit)))
+            if ratio > 0.0:
+                fill_x = x1 + max(2.0, (x2 - x1) * ratio)
+                c.itemconfigure(self._id_ratio_in, state="normal")
+                self._place_poly(
+                    self._id_ratio_in,
+                    x1,
+                    y1,
+                    fill_x,
+                    y2,
+                    min(bar_h / 2.0, (fill_x - x1) / 2.0),
+                )
+            else:
+                c.itemconfigure(self._id_ratio_in, state="hidden")
+            return
+        c.itemconfigure(self._id_ratio_bg, state="normal")
+        c.itemconfigure(self._id_ratio_in, fill="#93C9AB")
         total = self._last_input_sec + self._last_video_sec
         if total <= 0:
             for item in (self._id_ratio_in, self._id_ratio_vid):
@@ -1726,6 +1927,21 @@ class DashboardWindow:
         if x2 - x1 < 20 or y <= 0:
             return
         c = self.canvas
+        if self._view_reading:
+            t1 = f"读书专注 {format_duration_zh(self._last_reading_sec)}"
+            t2 = "不检测键鼠与视频"
+            c.itemconfigure(self._id_leg_in, text=t1, fill="#D3E5BA")
+            c.itemconfigure(self._id_leg_vid, text=t2, fill="#A8B79D")
+            c.itemconfigure(self._id_leg_in_dot, fill="#BFD59F", state="normal")
+            c.itemconfigure(self._id_leg_vid_dot, state="hidden")
+            c.coords(self._id_leg_in_dot, x1 + 3, y - 3, x1 + 9, y + 3)
+            c.coords(self._id_leg_in, x1 + 15, y)
+            c.coords(self._id_leg_vid, x2, y)
+            return
+        c.itemconfigure(self._id_leg_in, fill="#B9DCC6")
+        c.itemconfigure(self._id_leg_vid, fill="#F2C58F")
+        c.itemconfigure(self._id_leg_in_dot, fill="#93C9AB")
+        c.itemconfigure(self._id_leg_vid_dot, fill="#E9B574")
         t1 = f"操控电脑 {format_duration_zh(self._last_input_sec)}"
         t2 = f"观看视频 {format_duration_zh(self._last_video_sec)}"
         if c.itemcget(self._id_leg_in, "text") != t1:
@@ -2219,6 +2435,7 @@ class DashboardWindow:
 
     def _get_pref_value(self, key: str) -> bool:
         mapping = {
+            "reading_mode": self.config.reading_mode,
             "detect_video": self.config.detect_video,
             "all_audio": self.config.count_all_audio_as_video,
             "play_sound": self.config.play_sound,
@@ -2230,6 +2447,10 @@ class DashboardWindow:
         return bool(mapping[key])
 
     def _toggle_pref(self, key: str) -> None:
+        if key == "reading_mode":
+            # 三处入口（顶部药丸 / 偏好开关 / 托盘）走同一条状态同步路径。
+            self.set_reading_mode(not bool(self.config.reading_mode), announce=True)
+            return
         if key == "detect_video":
             self.config.detect_video = not self.config.detect_video
         elif key == "all_audio":
@@ -2268,6 +2489,49 @@ class DashboardWindow:
             c.itemconfigure(thumb, fill="#FFF8EA" if is_on else "#BEC6B5")
             c.tag_raise(thumb)
 
+    def _sync_reading_visuals(self) -> None:
+        """同步读书模式药丸与开关的激活样式（不触碰计时或持久化）。"""
+        enabled = bool(getattr(self.config, "reading_mode", False))
+        self._style_button(
+            self._btn_reading,
+            **(BTN_READING_ACTIVE if enabled else BTN_READING_IDLE),
+            icon="book",
+        )
+
+    def _toggle_reading_mode(self) -> None:
+        self.set_reading_mode(not bool(self.config.reading_mode), announce=True)
+
+    def set_reading_mode(self, enabled: bool, *, save: bool = True, announce: bool = False) -> None:
+        """开启/关闭读书模式；主面板、偏好开关与托盘统一调用此方法。"""
+        enabled = bool(enabled)
+        if enabled == bool(self.config.reading_mode):
+            self._sync_reading_visuals()
+            return
+        self.config.reading_mode = enabled
+        self._view_reading = enabled
+        self._sync_reading_visuals()
+        if self._last_view is not None:
+            view = self._last_view
+            view.reading_mode = enabled
+            if view.mode in (TrackerMode.MONITORING, TrackerMode.SNOOZED):
+                if enabled:
+                    view.activity = ActivityKind.READING
+                    view.activity_detail = "读书模式 · 纯计时"
+                elif view.activity == ActivityKind.READING:
+                    view.activity = ActivityKind.IDLE
+                    view.activity_detail = "已切换常规监控"
+            self.refresh(view, self._last_stats or DailyStats())
+        else:
+            self._layout(self._w, self._h, allow_dial_redraw=False)
+        if save:
+            self._auto_save()
+        if announce:
+            self._show_toast(
+                "读书模式已开启 · 纯计时" if enabled else "已退出读书模式",
+                PALETTE["jade_text"] if enabled else PALETTE["amber_text"],
+                2400,
+            )
+
     def _auto_save(self) -> None:
         w, h = self.get_current_window_size()
         self.config.window_width = w
@@ -2277,9 +2541,10 @@ class DashboardWindow:
         self._show_toast("已自动保存", PALETTE["jade_text"], 1600)
 
     def _show_toast(self, text: str, color: str, duration_ms: int = 2500) -> None:
-        # 防止较长提示与「计时规则 / 检测与偏好」标签页按钮重叠
-        right_w = self._metrics.get("right_w", 500) if self._metrics else 500
-        max_chars = max(10, int((max(260, right_w) - 290) / 11))
+        # 防止较长提示与「计时规则 / 检测与偏好」标签页按钮重叠。
+        # _toast_avail 由真实字体测宽与 Tab 实际右边界推导，缩小窗口时自动收紧。
+        avail = max(40.0, float(getattr(self, "_toast_avail", 220.0)))
+        max_chars = max(3, int(avail / 10.5))
         clipped = text if len(text) <= max_chars else (text[: max(1, max_chars - 1)] + "…")
         self._toast_text = clipped
         self._toast_color = color
@@ -2574,22 +2839,51 @@ class DashboardWindow:
             # 过渡幕布期间保持画布静止，避免把半成品或中间尺寸画到底层窗口上
             return
         c = self.canvas
+        self._last_view = view
+        self._last_stats = stats
+        reading = bool(view.reading_mode)
+        if reading != self._view_reading:
+            self._view_reading = reading
+            self._sync_reading_visuals()
 
         # 1. 状态胶囊语义色（监控 / 视频 / 站立 / 暂停）
         mode = view.mode
         if mode == TrackerMode.PAUSED:
-            p_txt, p_fg, p_bg, p_bd, p_dot = "监控已暂停", "#C8C6B8", "#17231E", "#3E5045", "#929B8F"
-            accent = "#8E9E95"
+            if reading:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "读书模式 · 已暂停", "#D9E5C8", "#222B1D", "#6F835C", "#A7B794"
+                accent = "#A9B79B"
+            else:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "监控已暂停", "#C8C6B8", "#17231E", "#3E5045", "#929B8F"
+                accent = "#8E9E95"
         elif mode == TrackerMode.ALERTING:
-            p_txt, p_fg, p_bg, p_bd, p_dot = "请立刻站立休息", "#FFD8AC", "#2E2118", "#E69A5A", "#FFB875"
+            if reading:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "合上书，起身歇一歇", "#FFE2B7", "#2E2418", "#D6A15F", "#FFC888"
+            else:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "请立刻站立休息", "#FFD8AC", "#2E2118", "#E69A5A", "#FFB875"
             accent = PALETTE["amber_bright"]
         elif mode == TrackerMode.STANDING:
-            p_txt, p_fg, p_bg, p_bd, p_dot = "站立倒计时中", "#C7EDD6", "#172C22", "#6FA98A", "#B9E8CE"
-            accent = PALETTE["jade"]
+            if reading:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "读书休息 · 站立倒计时", "#DCEBC8", "#222C1D", "#829D6B", "#C7DFA7"
+                accent = "#BFD59F"
+            else:
+                p_txt, p_fg, p_bg, p_bd, p_dot = "站立倒计时中", "#C7EDD6", "#172C22", "#6FA98A", "#B9E8CE"
+                accent = PALETTE["jade"]
         elif mode == TrackerMode.SNOOZED:
-            p_txt = f"已推迟 ({format_mmss(view.snooze_remaining)})"
-            p_fg, p_bg, p_bd, p_dot = PALETTE["amber_text"], "#2D2118", PALETTE["amber"], "#FFC082"
+            p_txt = (
+                f"读书 · 已推迟 ({format_mmss(view.snooze_remaining)})"
+                if reading
+                else f"已推迟 ({format_mmss(view.snooze_remaining)})"
+            )
+            p_fg, p_bg, p_bd, p_dot = (
+                ("#E7D5AE", "#2B271B", "#A39065", "#E8CA8D")
+                if reading
+                else (PALETTE["amber_text"], "#2D2118", PALETTE["amber"], "#FFC082")
+            )
             accent = PALETTE["amber"]
+        elif reading or view.activity == ActivityKind.READING:
+            # 读书模式的柔和护眼配色：夜色苔绿底 + 月桂绿描边 + 暖苔光点。
+            p_txt, p_fg, p_bg, p_bd, p_dot = "读书模式 · 纯计时", "#E1EECB", "#24301F", "#8EA773", "#CFE0A9"
+            accent = "#C8DBA4"
         elif view.activity == ActivityKind.INPUT:
             p_txt, p_fg, p_bg, p_bd, p_dot = "正在操控电脑", "#B7E2E0", "#132A2B", "#477E7A", "#93D5D1"
             accent = "#F2B477"
@@ -2606,10 +2900,12 @@ class DashboardWindow:
         self._status_text, self._status_fg, self._status_bg = p_txt, p_fg, p_bg
         self._status_bd, self._status_dot = p_bd, p_dot
         c.itemconfigure(self._id_status_bg, fill=p_bg, outline=p_bd)
-        c.itemconfigure(self._id_status_txt, text=p_txt, fill=p_fg)
+        c.itemconfigure(self._id_status_txt, fill=p_fg)
         c.itemconfigure(self._id_status_dot, fill=p_dot)
         c.itemconfigure(self._id_status_halo, fill=p_bg)
         if status_changed:
+            # _layout 会按胶囊实际可用宽度放入文本并处理超长省略，避免每秒刷新时覆盖它。
+            c.itemconfigure(self._id_status_txt, text=p_txt)
             self._layout(self._w, self._h, allow_dial_redraw=False)
 
         # 2. 表盘与主计时（站立时同步切换为站立倒计时，避免与状态胶囊矛盾）
@@ -2624,7 +2920,7 @@ class DashboardWindow:
             clock_limit = view.sit_limit_seconds
         dial_accent = accent
         if mode not in (TrackerMode.PAUSED, TrackerMode.STANDING) and ratio >= 0.85:
-            dial_accent = PALETTE["rose"]
+            dial_accent = PALETTE["amber_bright"] if reading else PALETTE["rose"]
         if mode == TrackerMode.ALERTING:
             dial_accent = PALETTE["amber_bright"]
         self._render_dial_if_needed(ratio, dial_accent)
@@ -2633,19 +2929,28 @@ class DashboardWindow:
         c.itemconfigure(self._id_dial_time, text=clock_text)
         c.itemconfigure(self._id_dial_time_shadow, text=clock_text)
         c.itemconfigure(self._id_dial_limit, text=f"/ {format_mmss(clock_limit)}")
-        left_title = "站立休息中" if standing_mode else "本次连续久坐"
+        if standing_mode:
+            left_title = "站立休息中"
+        elif reading:
+            left_title = "本次读书专注"
+        else:
+            left_title = "本次连续久坐"
         if c.itemcget(self._id_left_title, "text") != left_title:
             c.itemconfigure(self._id_left_title, text=left_title)
 
         rem = max(0.0, view.sit_limit_seconds - view.sitting_seconds)
         if mode == TrackerMode.PAUSED:
-            sub_txt, top_txt = "已暂停计时", "监控暂停"
+            sub_txt = "已暂停计时"
+            top_txt = "读书暂停" if reading else "监控暂停"
         elif mode == TrackerMode.STANDING:
             sub_txt = "站立倒计时中"
             top_txt = f"站立剩余 {format_mmss(view.standing_remaining)}"
         elif mode == TrackerMode.SNOOZED:
             sub_txt = f"推迟剩余 {format_mmss(view.snooze_remaining)}"
             top_txt = sub_txt
+        elif reading:
+            sub_txt = "读书模式 · 纯计时" if self._immersive else "读书专注中"
+            top_txt = f"距提醒 {format_mmss(rem)}"
         elif view.activity in (ActivityKind.IDLE, ActivityKind.LOCKED) and view.away_seconds > 0:
             sub_txt = f"已离开 {format_mmss(view.away_seconds)}"
             top_txt = f"距提醒 {format_mmss(rem)}"
@@ -2659,6 +2964,8 @@ class DashboardWindow:
         # 3. 双色构成条与图例
         self._last_input_sec = view.session_input_seconds
         self._last_video_sec = view.session_video_seconds
+        self._last_reading_sec = view.session_reading_seconds
+        self._last_sit_limit = float(view.sit_limit_seconds)
         self._layout_ratio_bar()
         self._layout_legend()
         self._breakdown_text = (
@@ -2670,6 +2977,12 @@ class DashboardWindow:
                 self._id_away,
                 text="慢慢伸展肩颈，喝口水，把呼吸放长",
                 fill=PALETTE["jade_text"],
+            )
+        elif reading:
+            c.itemconfigure(
+                self._id_away,
+                text="读书模式已开启 · 纯粹计时提醒，不检测键鼠与视频",
+                fill="#CFE0B2",
             )
         elif view.away_seconds > 0 and view.sitting_seconds > 0:
             left_reset = max(0.0, view.away_reset_seconds - view.away_seconds)
@@ -2686,7 +2999,10 @@ class DashboardWindow:
             )
 
         # 4. 暂停按钮文案与图标
-        pause_lbl = "恢复监控" if mode == TrackerMode.PAUSED else "暂停监控"
+        if mode == TrackerMode.PAUSED:
+            pause_lbl = "继续计时" if reading else "恢复监控"
+        else:
+            pause_lbl = "暂停计时" if reading else "暂停监控"
         if pause_lbl != self._pause_label:
             self._pause_label = pause_lbl
             self._set_button_text(self._btn_pause, pause_lbl, icon="play" if mode == TrackerMode.PAUSED else "pause")
